@@ -1,4 +1,6 @@
-# 拾档（ShiDang）
+# ShiDang
+
+**Lost media research workbench for the Internet Archive & Wayback Machine** — a Windows desktop tool (Chinese UI) for tracing lost media, urban legends, old periodicals and vanished web pages.
 
 失传媒体检索工作台 —— 一个中文 Windows 桌面工具，用于在 Internet Archive 与 Wayback Machine 中检索失传媒体、都市传说、老期刊与已消失的网页。
 
