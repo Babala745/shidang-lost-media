@@ -1,0 +1,16 @@
+# build output
+dist/
+
+# local test scratch (chrome profiles, screenshots, temp scripts)
+tmp/
+not
+
+# local working notes (outdated, not part of the source)
+NOTES.md
+
+# editor/backup files
+*.bak-*
+*.bak
+
+# windows junk captured by a bad cwd glob
+%SystemDrive%
