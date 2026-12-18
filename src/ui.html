@@ -683,6 +683,15 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
     </div>
     <div id="modelPick" class="modelpick" style="display:none"></div>
 
+    <div class="sect">界面语言</div>
+    <div class="kv"><span>语言</span>
+      <select id="uiLang" class="mini" style="min-width:160px">
+        <option value="auto">跟随系统</option>
+        <option value="zh">中文</option>
+        <option value="en">English</option>
+      </select>
+    </div>
+
     <div class="sect">检索默认值</div>
     <div class="row2">
       <div class="f"><label for="defChannel">默认检索通道<span class="help" title="全文与目录：同时检索 OCR 文本和元数据；仅全文：只搜 OCR 文本；仅元数据：只搜标题、作者、合集等字段，速度快但会漏掉正文内容。">?</span></label>
@@ -1836,7 +1845,7 @@ function setMode(m){
   $("btnSearch").textContent=m==="wayback"?"查询":"检索";
   $("side").classList.toggle("hidden",m==="wayback");
   if(m==="wayback")hideDetail();
-  $("q").placeholder=m==="wayback"?"输入网址或域名，例如 example.com 或 news.sina.com.cn/*":"输入中文关键词，例如：民国 画报 / 上海 电影院";
+  $("q").placeholder=m==="wayback"?T("输入网址或域名，例如 example.com 或 news.sina.com.cn/*"):T("输入中文关键词，例如：民国 画报 / 上海 电影院");
   $("notice").innerHTML="";$("aiPane").innerHTML="";$("countChip").textContent="";
   $("tablewrap").innerHTML='<div class="state" id="state"><h3>等待检索</h3><p>'+
     (m==="wayback"?"输入域名或网址，查询它在 Wayback 中的历史快照。":"输入关键词，检索 archive.org 的元数据与 OCR 全文。")+'</p></div>'
@@ -1978,7 +1987,7 @@ function loadCfg(){
     $("pageSize").value=String(c.pageSize||20);
     $("verText").textContent=c.version||"—";
     $("verChip").textContent="v"+(c.version||"");
-    $("updState").textContent=c.updateConfigured?"已配置":"未配置";
+    $("updState").textContent=T(c.updateConfigured?"已配置":"未配置");
     $("statTerms").textContent=c.statTerms||0;
     $("statFav").textContent=c.statFavorites||0;
     $("statHist").textContent=c.statHistory||0;
@@ -2092,7 +2101,7 @@ function autoCheckUpdate(){
 function savedList(){try{return JSON.parse(localStorage.getItem(SK)||"[]");}catch(e){return [];}}
 function renderSaved(){
   var a=savedList();
-  $("savedSel").innerHTML='<option value="">已保存的检索…</option>'+a.map(function(s,i){return '<option value="'+i+'">'+esc(s.name)+'</option>';}).join("");
+  $("savedSel").innerHTML='<option value="">'+T("已保存的检索…")+'</option>'+a.map(function(s,i){return '<option value="'+i+'">'+esc(s.name)+'</option>';}).join("");
 }
 $("group").onchange=function(){S.openGroups={};paintRows();};
 document.addEventListener("click",function(e){
@@ -2161,11 +2170,107 @@ window.addEventListener("error",function(){S.loading=false;});
 window.addEventListener("unhandledrejection",function(){S.loading=false;});
 setMode("archive");
 if(window.innerWidth>=1180)showDetail();else hideDetail();
+/* ---------------- i18n (round 1: chrome only) ---------------- */
+var LK="shidang.lang";
+var LANGMODE=(function(){try{return localStorage.getItem(LK)||"auto";}catch(e){return "auto";}})();
+function sysLang(){var n=(navigator.languages&&navigator.languages[0])||navigator.language||"zh";return /^zh\b/i.test(n)?"zh":"en";}
+function langCode(){return LANGMODE==="auto"?sysLang():LANGMODE;}
+function isEn(){return langCode()==="en";}
+var EN={
+ "拾档":"ShiDang",
+ "失传媒体检索工作台":"lost media research workbench",
+ "档案检索":"Archive",
+ "网页回溯":"Wayback",
+ "线索板":"Clue board",
+ "哨兵":"Sentinel",
+ "收藏/历史":"Library",
+ "检索":"Search",
+ "AI 辅助":"AI assist",
+ "筛选":"Filters",
+ "紧凑":"Compact",
+ "检索通道":"Channel",
+ "全文与目录（混合）":"Full text + catalog",
+ "仅 OCR 全文":"OCR text only",
+ "仅元数据目录":"Catalog only",
+ "排序":"Sort",
+ "相关度":"Relevance",
+ "下载量":"Downloads",
+ "时间倒序":"Newest first",
+ "时间正序":"Oldest first",
+ "标题":"Title",
+ "跨语言召回":"Cross-language",
+ "简繁变体":"Variants",
+ "合并版本":"Merge editions",
+ "排除受限":"No restricted",
+ "已保存的检索…":"Saved searches…",
+ "输入中文关键词，例如：民国 画报 / 上海 电影院":"Search a title, a name, or a topic",
+ "输入网址或域名，例如 example.com 或 news.sina.com.cn/*":"A URL or domain, e.g. example.com or news.sina.com.cn/*",
+ "保存":"Save",
+ "导出":"Export",
+ "等待检索":"Waiting for a query",
+ "输入关键词，检索 archive.org 的元数据与 OCR 全文。":"Enter keywords to search archive.org metadata and OCR full text.",
+ "详情":"Details",
+ "选中一条结果查看元数据、文件与可用性。":"Select a result to see metadata, files and availability.",
+ "类型":"Type",
+ "语言":"Language",
+ "界面语言":"Interface language",
+ "跟随系统":"Follow system",
+ "检索默认值":"Search defaults",
+ "默认检索通道":"Default channel",
+ "每页结果数":"Results per page",
+ "更新":"Updates",
+ "当前版本":"Current version",
+ "更新清单 URL":"Manifest URL",
+ "未配置":"Not configured",
+ "已配置":"Configured",
+ "检查更新":"Check for updates",
+ "覆盖安装":"Install update",
+ "本地数据":"Local data",
+ "检索画像词条":"Profile terms",
+ "收藏":"Favorites",
+ "检索历史":"History",
+ "打开数据目录":"Open data folder",
+ "清空检索画像":"Clear profile",
+ "清空历史":"Clear history",
+ "关于":"About",
+ "AI 未配置":"AI not configured",
+ "AI 就绪":"AI ready",
+ "检索日志":"Search log",
+ "输入中文关键词，或网址 / 域名":"Keywords, a URL, or a domain"
+};
+function T(s){return isEn()?(EN[s]||s):s;}
+function applyLang(){
+  document.documentElement.lang=langCode();
+  if(!isEn())return;
+  var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,null,false),n;
+  while((n=w.nextNode())){
+    var p=n.parentNode;if(!p)continue;
+    var tag=p.nodeName;if(tag==="SCRIPT"||tag==="STYLE"||tag==="TEXTAREA")continue;
+    var k=n.nodeValue.trim();if(!k)continue;
+    if(EN[k]!==undefined)n.nodeValue=n.nodeValue.replace(k,EN[k]);
+  }
+  var els=document.querySelectorAll("[placeholder],[title]");
+  for(var i=0;i<els.length;i++){
+    (function(el){
+      ["placeholder","title"].forEach(function(a){
+        var v=el.getAttribute(a);if(!v)return;
+        var t=EN[v.trim()];if(t!==undefined)el.setAttribute(a,t);
+      });
+    })(els[i]);
+  }
+}
+(function(){
+  var s=document.getElementById("uiLang");
+  if(s)s.onchange=function(){try{localStorage.setItem(LK,this.value);}catch(e){}location.reload();};
+})();
+
 api("/api/meta").then(function(m){
   S.aiOk=!!m.aiReady;S.pageSize=m.pageSize||20;
   $("verChip").textContent="v"+(m.version||"1.0.0");
   $("stRight").textContent="v"+(m.version||"1.0.0");
-  setStatus('<span class="dot'+(m.aiReady?"":" off")+'"></span>'+(m.aiReady?"AI 就绪":"AI 未配置"));
+  setStatus('<span class="dot'+(m.aiReady?"":" off")+'"></span>'+T(m.aiReady?"AI 就绪":"AI 未配置"));
+  $("uiLang").value=LANGMODE;
+  applyLang();
   loadCases();
   renderSaved();
   autoCheckUpdate();
