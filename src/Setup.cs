@@ -67,7 +67,7 @@ namespace ShiDangSetup
 
             if (silent)
             {
-                try { Install(noShortcut, false, null); }
+                try { Install(noShortcut, !noLaunch, null); }
                 catch (Exception ex)
                 {
                     try { File.WriteAllText(Path.Combine(Path.GetTempPath(), "ShiDangSetup.log"), DateTime.Now + "\r\n" + ex); } catch { }

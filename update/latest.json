@@ -2,5 +2,5 @@
     "version":  "1.1.1",
     "url":  "https://github.com/Babala745/shidang-lost-media/releases/download/v1.1.1/ShiDangSetup.exe",
     "notes":  "## What\u0027s new in 1.1.1\n\nFixed a bug in 1.1.0: the launch-time update check was gated on a field that `/api/meta` does not return, so it never ran. Now it checks unconditionally after startup (a no-op when no manifest is configured).\n\nEverything from 1.1.0 stays:\n\n- **Built-in update channel** — works out of the box, no config needed\n- **Silent overwrite install** — `--silent`, reloads the app afterwards, keeps your data\n- **Automatic check on launch** — one quiet hint when a newer version exists; never auto-installs\n- Fixed the settings hint that pointed at a non-existent `update.manifestUrl` key\n\n## 中文说明\n\n修正 1.1.0 的一个 bug：启动时的自动检查依赖了 `/api/meta` 并不返回的字段，导致自动检查从不触发。现在启动后无条件检查一次（未配置清单时自动跳过）。\n\n1.1.0 的功能不变：自带更新通道、静默覆盖安装（`--silent`，完成后自动重启，数据保留）、启动时静默检查并轻提示一次、修正 `update.manifestUrl` 错误文案。\n\n## 升级方式\n\n设置 → 检查更新 → 覆盖安装；或直接下载本页 `ShiDangSetup.exe` 覆盖安装，配置与线索板不会丢。\n\n## 要求\n\nWindows 10/11（.NET Framework 4.8）。未代码签名，SmartScreen 可能提示，选\"仍要运行\"。\n",
-    "sha256":  "ca7529bb1a664f4d932f57dbf38e11a737682bc2506f35cc0032388d54c4d891"
+    "sha256":  "0d2475f9d4c90498504988c65a033c63ed349d8d4e7cb72f996c4b761fc9903f"
 }
