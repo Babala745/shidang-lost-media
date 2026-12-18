@@ -24,7 +24,7 @@ Built for Chinese-language material — Chinese queries are automatically expand
 
 ## 下载安装
 
-不想自己编译的话，直接到 [Releases](https://github.com/Babala745/ShiDang/releases) 下载 `ShiDangSetup.exe` 运行即可（无需 .NET SDK，无需管理员权限）。
+不想自己编译的话，直接到 [Releases](https://github.com/Babala745/shidang-lost-media/releases) 下载 `ShiDangSetup.exe` 运行即可（无需 .NET SDK，无需管理员权限）。
 
 ## 从源码构建
 
