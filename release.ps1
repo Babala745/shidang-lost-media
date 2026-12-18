@@ -63,37 +63,18 @@ if ($NotesFile) {
 }
 if (-not $Notes) { $Notes = "ShiDang $Version" }
 
-# ---- manifest ----
-$updDir = Join-Path $root "update"
-New-Item -ItemType Directory -Force -Path $updDir | Out-Null
-$manifestPath = Join-Path $updDir "latest.json"
-$obj = [ordered]@{ version = $Version; url = $url; notes = $Notes; sha256 = $sha }
-$json = ($obj | ConvertTo-Json -Depth 4) + "`n"
-[IO.File]::WriteAllText($manifestPath, $json, (New-Object Text.UTF8Encoding($false)))
-Info "wrote update\latest.json"
+# ---- proxy for git ----
+$proxyArgs = @()
+$ie = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+if ($ie -and $ie.ProxyEnable -eq 1 -and $ie.ProxyServer) {
+  $p = "$($ie.ProxyServer)"
+  if ($p -match 'https?=([^;]+)') { $p = $Matches[1] }
+  if ($p -notmatch '^[a-z]+://') { $p = "http://$p" }
+  $proxyArgs = @("-c", "http.proxy=$p", "-c", "https.proxy=$p")
+}
 
-# ---- git ----
 if (-not $NoPush) {
-  & git add -A *>$null
-  & git commit -m "release v$Version" *>$null
-
-  $proxyArgs = @()
-  $ie = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
-  if ($ie -and $ie.ProxyEnable -eq 1 -and $ie.ProxyServer) {
-    $p = "$($ie.ProxyServer)"
-    if ($p -match 'https?=([^;]+)') { $p = $Matches[1] }
-    if ($p -notmatch '^[a-z]+://') { $p = "http://$p" }
-    $proxyArgs = @("-c", "http.proxy=$p", "-c", "https.proxy=$p")
-    Info "push via proxy $p"
-  }
-
-  Info "pushing"
-  & git @proxyArgs push 2>&1 | ForEach-Object { "   $_" }
-  if ($LASTEXITCODE -ne 0) {
-    Fail "git push failed (network/proxy). manifest is written locally; push manually then re-run with -NoPush."
-  }
-
-  # ---- release ----
+  # ---- publish asset FIRST ----
   Info "publishing release $tag"
   & gh release view $tag *>$null
   if ($LASTEXITCODE -eq 0) {
@@ -102,6 +83,44 @@ if (-not $NoPush) {
     & gh release create $tag $setup --title "ShiDang v$Version" --notes $Notes 2>&1 | ForEach-Object { "   $_" }
   }
   if ($LASTEXITCODE -ne 0) { Fail "gh release failed" }
+
+  # ---- wait until the CDN actually serves these bytes ----
+  # Publishing the manifest before the asset settles makes clients download stale
+  # bytes and fail the sha256 check, so verify first and only then flip the manifest.
+  Info "verifying published asset (CDN warm-up)"
+  $verified = $false
+  for ($i = 1; $i -le 12; $i++) {
+    $probe = Join-Path $env:TEMP ("sdverify_" + [guid]::NewGuid().ToString("N") + ".exe")
+    & curl.exe -s -L -o $probe $url
+    if (Test-Path $probe) {
+      $got = (Get-FileHash $probe -Algorithm SHA256).Hash.ToLowerInvariant()
+      Remove-Item $probe -Force -ErrorAction SilentlyContinue
+      if ($got -eq $sha) { $verified = $true; break }
+      Write-Host ("   try {0}: CDN still serving {1}" -f $i, $got.Substring(0, 12))
+    }
+    Start-Sleep -Seconds 5
+  }
+  if (-not $verified) {
+    Fail "asset not propagated after 60s; manifest left untouched (rerun later with -NoBuild)"
+  }
+  Info "asset verified"
+
+  # ---- manifest AFTER asset is live ----
+  $updDir = Join-Path $root "update"
+  New-Item -ItemType Directory -Force -Path $updDir | Out-Null
+  $obj = [ordered]@{ version = $Version; url = $url; notes = $Notes; sha256 = $sha }
+  $json = ($obj | ConvertTo-Json -Depth 4) + "`n"
+  [IO.File]::WriteAllText((Join-Path $updDir "latest.json"), $json, (New-Object Text.UTF8Encoding($false)))
+  Info "wrote update\latest.json"
+
+  & git add -A *>$null
+  & git commit -m "release v$Version" *>$null
+
+  Info "pushing"
+  & git @proxyArgs push 2>&1 | ForEach-Object { "   $_" }
+  if ($LASTEXITCODE -ne 0) {
+    Fail "git push failed (network/proxy). asset is live; manifest is written locally, push it manually."
+  }
 }
 
 # ---- summary ----
@@ -114,5 +133,5 @@ Write-Host "  installer $url"
 Write-Host "  sha256    $sha"
 Write-Host "  manifest  $manifestUrl"
 Write-Host ""
-Write-Host "Set this in %LocalAppData%\ShiDang\config.json :" -ForegroundColor Yellow
-Write-Host "  `"updateManifest`": `"$manifestUrl`"" -ForegroundColor Yellow
+Write-Host "Note: raw.githubusercontent.com caches for 5 minutes; clients may see the" -ForegroundColor Yellow
+Write-Host "previous manifest for a few minutes after release." -ForegroundColor Yellow
