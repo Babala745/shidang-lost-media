@@ -694,7 +694,7 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
 
     <div class="sect">更新</div>
     <div class="kv"><span>当前版本</span><b id="verText">—</b></div>
-    <div class="kv"><span>更新清单 URL<span class="help" title="指向一个 JSON 清单的地址（http/https 或本地路径），用于检查新版本；留空则关闭自动更新。">?</span></span><b id="updState">未配置</b></div>
+    <div class="kv"><span>更新清单 URL<span class="help" title="指向一个 JSON 清单的地址（http/https 或本地路径），用于检查新版本；留空则关闭更新检查。">?</span></span><b id="updState">未配置</b></div>
     <div style="display:flex;gap:8px;margin-top:8px">
       <button class="btn" id="checkUpdate">检查更新</button>
       <button class="btn btn-primary" id="installUpdate" style="display:none">覆盖安装</button>
@@ -2058,7 +2058,7 @@ var upd=null;
 $("checkUpdate").onclick=function(){
   var b=this;b.disabled=true;$("updNote").textContent="检查中…";
   api("/api/update/check").then(function(r){
-    if(!r.configured){$("updNote").textContent="未配置更新清单（config.json 的 update.manifestUrl）。";return;}
+    if(!r.configured){$("updNote").textContent="未配置更新清单（config.json 的 updateManifest）。";return;}
     if(!r.ok){$("updNote").textContent="检查失败："+(r.message||"");return;}
     if(!r.hasUpdate){$("updNote").textContent="已是最新版本。";return;}
     upd=r;$("updNote").textContent="发现 "+r.latest+(r.notes?("："+r.notes):"");
@@ -2077,6 +2077,17 @@ $("installUpdate").onclick=function(){
 
 /* grouping / saved searches / export */
 var SK="shidang.saved";
+function autoCheckUpdate(){
+  api("/api/update/check").then(function(r){
+    if(!r||!r.ok||!r.hasUpdate)return;
+    upd=r;
+    $("updState").textContent="可更新 "+r.latest;
+    var seen=localStorage.getItem("shidang.updSeen");
+    if(seen===r.latest)return;
+    localStorage.setItem("shidang.updSeen",r.latest);
+    toast("有新版本 "+r.latest+"，设置里可覆盖安装");
+  }).catch(function(){});
+}
 function savedList(){try{return JSON.parse(localStorage.getItem(SK)||"[]");}catch(e){return [];}}
 function renderSaved(){
   var a=savedList();
@@ -2156,6 +2167,7 @@ api("/api/meta").then(function(m){
   setStatus('<span class="dot'+(m.aiReady?"":" off")+'"></span>'+(m.aiReady?"AI 就绪":"AI 未配置"));
   loadCases();
   renderSaved();
+  if(m.updateConfigured) autoCheckUpdate();
   var qp=new URLSearchParams(location.search).get("q");
   var mp=new URLSearchParams(location.search).get("mode");
   if(mp==="wayback"||mp==="archive") setMode(mp);

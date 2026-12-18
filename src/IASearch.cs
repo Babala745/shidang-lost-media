@@ -18,8 +18,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 [assembly: AssemblyTitle("拾档")]
 [assembly: AssemblyProduct("ShiDang")]
 [assembly: AssemblyDescription("Internet Archive 中文检索")]
@@ -172,7 +172,7 @@ namespace ShiDang
             PageSize = 20;
             DefaultChannel = "smart";
             UserAgent = "ShiDang/1.0 (Windows; local desktop client)";
-            UpdateManifest = "";
+            UpdateManifest = "https://raw.githubusercontent.com/Babala745/shidang-lost-media/main/update/latest.json";
             Ai = new AiConfig();
         }
     }
@@ -3468,7 +3468,7 @@ namespace ShiDang
                     File.WriteAllBytes(file, bytes);
                 }
 
-                Process.Start(new ProcessStartInfo(file) { UseShellExecute = true });
+                Process.Start(new ProcessStartInfo(file, "--silent") { UseShellExecute = true });
                 SendJson(ctx, new { ok = true, message = "安装程序已启动，本程序即将退出。" });
 
                 Task.Run(async () =>
