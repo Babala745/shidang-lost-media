@@ -1,14 +1,14 @@
 # ShiDang — Lost Media Research Workbench
 
-ShiDang (拾档, *shí dàng*, "to pick up files") is a **Windows desktop app for hunting lost media** on the Internet Archive and the Wayback Machine.
-
-You have a fragment: a half-remembered 1998 TV ad, a magazine page someone posted, a dead forum thread, a game demo that vanished. ShiDang searches archive.org full text and metadata in one query, walks Wayback snapshot timelines, lists every archived file on a site (filter by `mp3`, `pdf`…), downloads what survives, and watches a page so you learn when a new snapshot appears.
-
-Built for Chinese-language material — Chinese queries are automatically expanded to English terms, with simplified/traditional variants and cross-language recall — but it works for any language.
+A **Windows desktop app for hunting lost media** on the Internet Archive and the Wayback Machine.
 
 ![ShiDang screenshot: three-pane search workbench showing 76 results for a query, with faceted filters on the left and an item detail panel on the right](docs/screenshot.png)
 
 *Archive search: full text + metadata in one query, faceted filters, cross-language recall, item detail with downloadable files.*
+
+ShiDang (拾档, *shí dàng*, "to pick up files") — you have a fragment: a half-remembered 1998 TV ad, a magazine page someone posted, a dead forum thread, a game demo that vanished. ShiDang searches archive.org full text and metadata in one query, walks Wayback snapshot timelines, lists every archived file on a site (filter by `mp3`, `pdf`…), downloads what survives, and watches a page so you learn when a new snapshot appears.
+
+Built for Chinese-language material — Chinese queries are automatically expanded to English terms, with simplified/traditional variants and cross-language recall — but it works for any language.
 
 单 EXE、无 Electron、无 Node、无数据库；本机 `localhost:8787` 提供界面与 API，数据源全部为 archive.org 公开接口。
 
