@@ -2167,7 +2167,7 @@ api("/api/meta").then(function(m){
   setStatus('<span class="dot'+(m.aiReady?"":" off")+'"></span>'+(m.aiReady?"AI 就绪":"AI 未配置"));
   loadCases();
   renderSaved();
-  if(m.updateConfigured) autoCheckUpdate();
+  autoCheckUpdate();
   var qp=new URLSearchParams(location.search).get("q");
   var mp=new URLSearchParams(location.search).get("mode");
   if(mp==="wayback"||mp==="archive") setMode(mp);
