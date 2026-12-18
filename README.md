@@ -18,6 +18,10 @@
 
 - Windows 10/11（.NET Framework 4.8，系统自带）
 
+## 下载安装
+
+不想自己编译的话，直接到 [Releases](https://github.com/Babala745/ShiDang/releases) 下载 `ShiDangSetup.exe` 运行即可（无需 .NET SDK，无需管理员权限）。
+
 ## 从源码构建
 
 ```powershell
@@ -61,4 +65,6 @@ build.ps1         一键构建脚本
 
 ## 许可
 
-暂未设置开源许可证，保留所有权利。如需引用代码请先开 issue 联系。
+[MIT License](LICENSE) © 2026 Babala745
+
+可自由使用、修改、分发，包括商业用途；保留版权与许可声明即可。
