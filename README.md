@@ -6,6 +6,10 @@ You have a fragment: a half-remembered 1998 TV ad, a magazine page someone poste
 
 Built for Chinese-language material — Chinese queries are automatically expanded to English terms, with simplified/traditional variants and cross-language recall — but it works for any language.
 
+![ShiDang screenshot: three-pane search workbench showing 76 results for a query, with faceted filters on the left and an item detail panel on the right](docs/screenshot.png)
+
+*Archive search: full text + metadata in one query, faceted filters, cross-language recall, item detail with downloadable files.*
+
 单 EXE、无 Electron、无 Node、无数据库；本机 `localhost:8787` 提供界面与 API，数据源全部为 archive.org 公开接口。
 
 ## 功能
