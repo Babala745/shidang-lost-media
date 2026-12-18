@@ -11,8 +11,9 @@
   --line:#d7d7d2; --line2:#c3c3bd; --line3:#e6e6e1;
   --accent:#24506e; --accent2:#1a3d55; --accent-soft:#e9eff4;
   --ok:#2f6b4f; --warn:#8a5a1c; --bad:#9b3327;
-  --mono:Consolas,"Cascadia Mono","SF Mono",ui-monospace,monospace;
-  --ui:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+  --mono:"Lucida Console","Courier New",Consolas,monospace;
+  --ui:Tahoma,"MS Sans Serif",Verdana,"SimSun","宋体",sans-serif;
+  --sans:Verdana,Tahoma,"SimSun","宋体",sans-serif;
 }
 html[data-theme="dark"]{
   --win:#1a1c1e; --panel:#212427; --panel2:#26292c; --panel3:#2c3033;
@@ -367,13 +368,13 @@ html[data-theme="dark"] .errbox{background:#33221c;border-color:#5c3a2d;color:#e
 .librow .lt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
 .librow .lm{font:10.5px var(--mono);color:var(--faint);white-space:nowrap}
 .libempty{padding:28px;text-align:center;color:var(--faint);font-size:12px}
-/* ================= 旧式工具外观：方角、纸白、宋体 ================= */
+/* ================= 旧式工具外观：方角、纸白、Tahoma + 宋体 ================= */
 :root{
   --paper:#fff; --paper2:#f2f2f2; --paper3:#e6e6e6;
   --border:#000; --border2:#8a8a8a;
   --link:#0000cc; --visit:#551a8b; --hl:#ffffcc;
-  --ui:"SimSun","宋体","Times New Roman",serif;
-  --sans:"SimSun","宋体","Times New Roman",serif;
+  --ui:Tahoma,"MS Sans Serif",Verdana,"SimSun","宋体",sans-serif;
+  --sans:Verdana,Tahoma,"SimSun","宋体",sans-serif;
   --ink:#000; --ink2:#1a1a1a; --muted:#444; --faint:#666;
   --line:#999; --line2:#777; --line3:#ccc;
   --panel:#fff; --panel2:#f2f2f2; --panel3:#e6e6e6;
