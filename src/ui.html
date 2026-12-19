@@ -1579,9 +1579,60 @@ function siteCacheKey(p){return "shidang.site."+qs(p);}
 function siteCacheRead(k){try{var x=JSON.parse(localStorage.getItem(k)||"null");if(x&&Date.now()-x.ts<SITE_TTL)return x.data;}catch(e){}return null;}
 function siteCacheWrite(k,d){try{localStorage.setItem(k,JSON.stringify({ts:Date.now(),data:d}));}catch(e){}}
 
+/* ---------------- 主题找站 ---------------- */
+function runSites(q){
+  if(ctrl){try{ctrl.abort();}catch(e){}}
+  var my=++seq;S.loading=true;S.last="sites";
+  setStatus('<span class="dot"></span>按主题找站…');
+  $("notice").innerHTML="";
+  $("wbView").innerHTML='<div class="errbox">正在从已归档条目的元数据中反查与「'+esc(q)+'」相关的站点，约 10–30 秒…</div>';
+  $("wbView").style.display="";
+  if($("grid"))$("grid").style.display="none";
+  if($("state"))$("state").style.display="none";
+  api("/api/sites?"+qs({q:q})).then(function(d){
+    if(my!==seq)return;S.loading=false;renderSites(d,q);
+  }).catch(function(err){
+    if(my!==seq||err.name==="AbortError")return;S.loading=false;
+    $("wbView").innerHTML='<div class="errbox"><b>找站失败</b>'+esc(err.message)+'</div>';
+    setStatus('<span class="dot off"></span>找站失败');
+  });
+}
+function renderSites(d,q){
+  var list=d.sites||[];
+  if(!list.length){
+    if($("wbView"))$("wbView").style.display="none";
+    if($("state")){ $("state").style.display="";
+      $("state").innerHTML='<h3>没有找到站点</h3><p>「'+esc(q)+'」在已归档条目的元数据里没有匹配到站点。试试更常见的关键词，或切到「档案」页用全文检索。</p>'; }
+    setStatus('<span class="dot off"></span>0 个站点');
+    return;
+  }
+  var rows="";
+  list.forEach(function(s){
+    rows+='<tr><td class="mono">'+esc(s.host)+(s.platform?' <span style="color:var(--faint);font:10.5px var(--mono)">平台</span>':'')+'</td>'
+      +'<td class="mono" style="text-align:right;width:70px">'+s.count+'</td>'
+      +'<td style="color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(s.sample||"")+'</td>'
+      +'<td style="text-align:right;white-space:nowrap;width:200px">'
+      +'<button class="act" data-host="'+esc(s.host)+'">查看快照</button> '
+      +'<a class="act" href="https://web.archive.org/web/*/'+esc(s.host)+'" target="_blank" rel="noopener">网页存档</a></td></tr>';
+  });
+  $("wbView").innerHTML='<div class="wbstrip"><div class="wbmeta"><span>主题 <b>'+esc(q)+'</b></span><span>站点 <b>'+list.length+'</b></span>'
+    +'<span>'+(d.elapsedMs||0)+' ms</span><span style="color:var(--faint)">按归档条目数排序</span></div></div>'
+    +'<table class="grid"><thead><tr><th>站点</th><th style="text-align:right">条目</th><th>示例标题</th><th style="text-align:right">操作</th></tr></thead><tbody>'+rows+'</tbody></table>';
+  $("wbView").style.display="";
+  Array.prototype.forEach.call($("wbView").querySelectorAll("[data-host]"),function(b){
+    b.onclick=function(){
+      var h=b.getAttribute("data-host");
+      $("q").value=h;MODEQ[S.mode]=h;
+      $("wbSite").checked=false;$("wbPrefix").checked=false;
+      runWb();
+    };
+  });
+  setStatus('<span class="dot"></span><b>'+list.length+'</b> 个站点 · '+esc(q));
+}
 function runWb(more){
   S.q=($("q").value||"").trim();MODEQ[S.mode]=S.q;
   if(!S.q){toast("请输入网址或域名");$("q").focus();return;}
+  if(!more&&!/[.\/:]/.test(S.q)){runSites(S.q);return;}
   if(ctrl){try{ctrl.abort();}catch(e){}}
   var my=++seq;
   S.loading=true;S.last="wayback";
@@ -1845,7 +1896,7 @@ function setMode(m){
   $("btnSearch").textContent=m==="wayback"?"查询":"检索";
   $("side").classList.toggle("hidden",m==="wayback");
   if(m==="wayback")hideDetail();
-  $("q").placeholder=m==="wayback"?T("输入网址或域名，例如 example.com 或 news.sina.com.cn/*"):T("输入中文关键词，例如：民国 画报 / 上海 电影院");
+  $("q").placeholder=m==="wayback"?T("网址 / 域名，或关键词（按主题找站），例如 example.com、音乐"):T("输入中文关键词，例如：民国 画报 / 上海 电影院");
   $("notice").innerHTML="";$("aiPane").innerHTML="";$("countChip").textContent="";
   $("tablewrap").innerHTML='<div class="state" id="state"><h3>等待检索</h3><p>'+
     (m==="wayback"?"输入域名或网址，查询它在 Wayback 中的历史快照。":"输入关键词，检索 archive.org 的元数据与 OCR 全文。")+'</p></div>'
@@ -2204,7 +2255,7 @@ var EN={
  "排除受限":"No restricted",
  "已保存的检索…":"Saved searches…",
  "输入中文关键词，例如：民国 画报 / 上海 电影院":"Search a title, a name, or a topic",
- "输入网址或域名，例如 example.com 或 news.sina.com.cn/*":"A URL or domain, e.g. example.com or news.sina.com.cn/*",
+ "网址 / 域名，或关键词（按主题找站），例如 example.com、音乐":"A URL / domain, or a keyword to find sites by topic — e.g. example.com or music",
  "保存":"Save",
  "导出":"Export",
  "等待检索":"Waiting for a query",
@@ -2255,6 +2306,14 @@ var EN={
  "按年代":"By decade",
  "检索中…":"Searching…",
  "正在查询全文与目录通道…":"Querying full text and catalog…",
+ "按主题找站":"finding sites by topic",
+ "查看快照":"View snapshots",
+ "网页存档":"Web archive",
+ "站点":"Sites",
+ "示例标题":"Sample title",
+ "主题":"Topic",
+ "没有找到站点":"No sites found",
+ "平台":"platform",
  "全文与目录":"full text + catalog",
  "仅 OCR 全文 ":"OCR text only ",
  "可下载":"Downloadable",

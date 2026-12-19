@@ -1263,6 +1263,115 @@ namespace ShiDang
             };
             return sr;
         }
+
+        // 平台站（视频/社交/博客托管）：不是“主题站点”，会淹没结果
+        static readonly HashSet<string> PlatformHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "bilibili.com", "youtube.com", "youtu.be", "twitter.com", "x.com", "facebook.com",
+            "instagram.com", "tiktok.com", "weibo.com", "zhihu.com", "douban.com", "medium.com",
+            "blogspot.com", "wordpress.com", "tumblr.com", "pinterest.com", "reddit.com",
+            "github.com", "gitee.com", "qq.com", "163.com", "sohu.com", "sina.com.cn",
+            "baidu.com",
+            "douyin.com", "kuaishou.com", "xiaohongshu.com", "acfun.cn"
+        };
+
+        static bool IsPlatform(string h)
+        {
+            if (PlatformHosts.Contains(h)) return true;
+            foreach (var p in PlatformHosts)
+                if (h.EndsWith("." + p, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        // 主题找站：用 archive.org 条目元数据里的 originalurl 反推站点
+        static string SiteHost(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            var s = raw.Trim();
+            if (s.IndexOf("://", StringComparison.Ordinal) < 0) s = "http://" + s;
+            try
+            {
+                var u = new Uri(s);
+                var h = u.Host.ToLowerInvariant();
+                if (h.StartsWith("www.", StringComparison.Ordinal)) h = h.Substring(4);
+                if (h.Length == 0 || h.IndexOf('.') < 0) return "";
+                if (h == "archive.org" || h.EndsWith(".archive.org", StringComparison.Ordinal)) return "";
+
+                return h;
+            }
+            catch { return ""; }
+        }
+
+        static string LuceneSafe(string q)
+        {
+            var sb = new StringBuilder();
+            foreach (var ch in q)
+            {
+                if ("+-&|!(){}[]^\"~*?:\\/".IndexOf(ch) >= 0) sb.Append(' ');
+                else sb.Append(ch);
+            }
+            return sb.ToString().Trim();
+        }
+
+        public async Task<List<SiteHit>> FindSitesAsync(string q, int want, CancellationToken ct)
+        {
+            var kw = LuceneSafe(q);
+            var map = new Dictionary<string, SiteHit>(StringComparer.OrdinalIgnoreCase);
+            if (kw.Length == 0) return new List<SiteHit>();
+            await CollectSitesAsync("(" + kw + ") AND mediatype:web", 200, map, ct).ConfigureAwait(false);
+            if (map.Count < 6)
+                await CollectSitesAsync("(" + kw + ") AND originalurl:*", 150, map, ct).ConfigureAwait(false);
+            return map.Values
+                .OrderBy(x => x.Platform ? 1 : 0)
+                .ThenByDescending(x => x.Count)
+                .ThenBy(x => x.Host, StringComparer.Ordinal)
+                .Take(want).ToList();
+        }
+
+        async Task CollectSitesAsync(string query, int rows, Dictionary<string, SiteHit> map, CancellationToken ct)
+        {
+            var url = new StringBuilder("https://archive.org/advancedsearch.php?q=");
+            url.Append(Uri.EscapeDataString(query));
+            foreach (var fl in new[] { "identifier", "title", "originalurl", "mediatype" })
+                url.Append("&fl%5B%5D=").Append(fl);
+            url.Append("&rows=").Append(rows).Append("&page=1&output=json");
+
+            var text = await GetAsync(url.ToString(), ct).ConfigureAwait(false);
+            var resp = Json.D(Json.Obj(text), "response");
+            var docs = Json.A(resp, "docs");
+            if (docs == null) return;
+            foreach (var o in docs)
+            {
+                var d = o as Dictionary<string, object>;
+                if (d == null) continue;
+                var host = SiteHost(Json.S(d, "originalurl"));
+                if (host.Length == 0) continue;
+                SiteHit hit;
+                if (!map.TryGetValue(host, out hit))
+                {
+                    hit = new SiteHit
+                    {
+                        Host = host,
+                        Sample = Text.Clip(Json.S(d, "title"), 90),
+                        SampleId = Json.S(d, "identifier"),
+                        Mediatype = Json.S(d, "mediatype")
+                    };
+                    hit.Platform = IsPlatform(host);
+                    map[host] = hit;
+                }
+                hit.Count++;
+            }
+        }
+    }
+
+    internal class SiteHit
+    {
+        public string Host { get; set; }
+        public int Count { get; set; }
+        public string Sample { get; set; }
+        public string SampleId { get; set; }
+        public string Mediatype { get; set; }
+        public bool Platform { get; set; }
     }
 
     // ---------------------------------------------------------------- wayback
@@ -2193,6 +2302,7 @@ namespace ShiDang
                 case "/api/watch": HandleWatchList(ctx); break;
                 case "/api/watch/save": await HandleWatchSave(ctx).ConfigureAwait(false); break;
                 case "/api/wayback": await HandleWayback(ctx).ConfigureAwait(false); break;
+        case "/api/sites": await HandleSites(ctx).ConfigureAwait(false); break;
                 case "/api/download": await HandleDownload(ctx).ConfigureAwait(false); break;
                 case "/api/wayback/diff": await HandleWaybackDiff(ctx).ConfigureAwait(false); break;
                 case "/api/update/check": await HandleUpdateCheck(ctx).ConfigureAwait(false); break;
@@ -3087,6 +3197,37 @@ namespace ShiDang
             {
                 Log.Warn("下载失败：" + ex.Message);
                 SendJson(ctx, new { ok = false, message = ex.Message }, 502);
+            }
+        }
+
+        async Task HandleSites(HttpListenerContext ctx)
+        {
+            var q = QS(ctx, "q").Trim();
+            if (q.Length == 0) { SendJson(ctx, new { error = "empty_query" }, 400); return; }
+            var t0 = Environment.TickCount;
+            try
+            {
+                var sites = await _ia.FindSitesAsync(q, 40, CancellationToken.None).ConfigureAwait(false);
+                SendJson(ctx, new
+                {
+                    q = q,
+                    total = sites.Count,
+                    sites = sites.Select(s => new
+                    {
+                        host = s.Host,
+                        count = s.Count,
+                        sample = s.Sample,
+                        sampleId = s.SampleId,
+                        mediatype = s.Mediatype,
+                        platform = s.Platform
+                    }).ToList(),
+                    elapsedMs = unchecked(Environment.TickCount - t0)
+                });
+                Log.Info("主题找站 \"" + q + "\" → " + sites.Count + " 个站点");
+            }
+            catch (Exception ex)
+            {
+                SendJson(ctx, new { error = "sites_failed", message = ex.Message }, 502);
             }
         }
 
