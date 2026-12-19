@@ -2236,18 +2236,88 @@ var EN={
  "AI 未配置":"AI not configured",
  "AI 就绪":"AI ready",
  "检索日志":"Search log",
- "输入中文关键词，或网址 / 域名":"Keywords, a URL, or a domain"
+ "输入中文关键词，或网址 / 域名":"Keywords, a URL, or a domain",
+ "条目":"Item",
+ "热度":"Popularity",
+ "年代":"Decade",
+ "合集":"Collection",
+ "文件":"Files",
+ "可用性":"Availability",
+ "详情读取失败":"Failed to load details",
+ "收藏失败":"Could not save favorite",
+ "引用已复制":"Citation copied",
+ "线索板读取失败":"Could not load clue board",
+ "读取失败":"Failed to load",
+ "线索板用于收集候选条目，并记录排查状态。":"Use the clue board to collect candidates and track status.",
+ "选择一条线索。":"Select a clue.",
+ "检查可用性":"Check availability",
+ "缩小到合集":"Narrow to collection",
+ "按年代":"By decade",
+ "检索中…":"Searching…",
+ "正在查询全文与目录通道…":"Querying full text and catalog…",
+ "全文与目录":"full text + catalog",
+ "仅 OCR 全文 ":"OCR text only ",
+ "可下载":"Downloadable",
+ "技术信息":"Technical",
+ "体积":"Size",
+ "简介":"Description",
+ "打开条目":"Open item",
+ "加入线索板":"Add to clue board",
+ "复制引用":"Copy citation",
+ "同合集 / 同作者":"Same collection / creator",
+ "读取中…":"Loading…",
+ "文本":"Text",
+ "影片":"Movies",
+ "音频":"Audio",
+ "网页":"Web",
+ "软件":"Software",
+ "图像":"Image",
+ "数据":"Data",
+ "中文":"Chinese",
+ "日文":"Japanese",
+ "韩文":"Korean",
+ "英文":"English",
+ "下载":"Downloads",
+ "打开":"Open",
+ "跨语言":"cross-lang"
 };
 function T(s){return isEn()?(EN[s]||s):s;}
-function applyLang(){
-  document.documentElement.lang=langCode();
+var ENP=[
+ [/^文件 · 前 (\d+) 个$/, "Files · first $1"],
+ [/^共 ([\d.,]+) 条$/, "$1 results"],
+ [/^([\d.,]+) 条线索$/, "$1 clues"],
+ [/^([\d.,]+) 条$/, "$1 items"],
+ [/^显示全部 (\d+) 项$/, "Show all $1"],
+ [/^标题包含「(.+)」$/, "Title contains \"$1\""],
+ [/^标签含「(.+)」$/, "Tagged \"$1\""]
+];
+function trText(s){
+  if(EN[s]!==undefined)return EN[s];
+  for(var i=0;i<ENP.length;i++){if(ENP[i][0].test(s))return s.replace(ENP[i][0],ENP[i][1]);}
+  var w=/^([\d.]+)万$/.exec(s);
+  if(w)return Math.round(parseFloat(w[1])*10)+"k";
+  var wf=/^([\d.]+) 万 条$/.exec(s);
+  if(wf)return Math.round(parseFloat(wf[1])*10)+"k results";
+  if(/[\u4e00-\u9fff]/.test(s)){
+    var o=s
+      .replace(/标题完全匹配/g,"exact title match")
+      .replace(/标题包含「([^」]*)」/g,'title contains "$1"')
+      .replace(/标题含「([^」]*)」/g,'title has "$1"')
+      .replace(/标签含「([^」]*)」/g,'tagged "$1"')
+      .replace(/跨语言结果/g,"cross-language results")
+      .replace(/总数取较大通道/g,"largest channel used");
+    if(o!==s)return o;
+  }
+  return null;
+}
+function i18nPass(){
   if(!isEn())return;
   var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,null,false),n;
   while((n=w.nextNode())){
     var p=n.parentNode;if(!p)continue;
     var tag=p.nodeName;if(tag==="SCRIPT"||tag==="STYLE"||tag==="TEXTAREA")continue;
-    var k=n.nodeValue.trim();if(!k)continue;
-    if(EN[k]!==undefined)n.nodeValue=n.nodeValue.replace(k,EN[k]);
+    var raw=n.nodeValue,k=raw.trim();if(!k)continue;
+    var t=trText(k);if(t!==null&&t!==k)n.nodeValue=raw.replace(k,t);
   }
   var els=document.querySelectorAll("[placeholder],[title]");
   for(var i=0;i<els.length;i++){
@@ -2258,6 +2328,22 @@ function applyLang(){
       });
     })(els[i]);
   }
+}
+var _i18nBusy=false,_i18nMo=null;
+function i18nWatch(){
+  if(_i18nMo||!isEn()||!window.MutationObserver)return;
+  _i18nMo=new MutationObserver(function(){
+    if(_i18nBusy)return;
+    _i18nBusy=true;
+    setTimeout(function(){_i18nBusy=false;i18nPass();},40);
+  });
+  _i18nMo.observe(document.body,{childList:true,subtree:true,characterData:true});
+}
+function applyLang(){
+  document.documentElement.lang=langCode();
+  if(!isEn())return;
+  i18nPass();
+  i18nWatch();
 }
 (function(){
   var s=document.getElementById("uiLang");
