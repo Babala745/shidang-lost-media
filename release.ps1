@@ -76,11 +76,13 @@ if ($ie -and $ie.ProxyEnable -eq 1 -and $ie.ProxyServer) {
 if (-not $NoPush) {
   # ---- publish asset FIRST ----
   Info "publishing release $tag"
+  $notesPath = Join-Path $env:TEMP ("sdnotes_" + [guid]::NewGuid().ToString("N") + ".md")
+  [IO.File]::WriteAllText($notesPath, $Notes, (New-Object Text.UTF8Encoding($false)))
   & gh release view $tag *>$null
   if ($LASTEXITCODE -eq 0) {
     & gh release upload $tag $setup --clobber 2>&1 | ForEach-Object { "   $_" }
   } else {
-    & gh release create $tag $setup --title "ShiDang v$Version" --notes $Notes 2>&1 | ForEach-Object { "   $_" }
+    & gh release create $tag $setup --title "ShiDang v$Version" --notes-file $notesPath 2>&1 | ForEach-Object { "   $_" }
   }
   if ($LASTEXITCODE -ne 0) { Fail "gh release failed" }
 
