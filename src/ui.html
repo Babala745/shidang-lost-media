@@ -1608,14 +1608,14 @@ function renderSites(d,q){
   }
   var rows="";
   list.forEach(function(s){
-    rows+='<tr><td class="mono">'+esc(s.host)+(s.platform?' <span style="color:var(--faint);font:10.5px var(--mono)">平台</span>':'')+'</td>'
+    rows+='<tr><td class="mono">'+esc(s.host)+(s.platform?' <span style="color:var(--faint);font:10.5px var(--mono)">平台</span>':'')+(s.via==='en'?' <span style="color:var(--faint);font:10.5px var(--mono)">译</span>':(s.via==='both'?' <span style="color:var(--faint);font:10.5px var(--mono)">双语</span>':''))+'</td>'
       +'<td class="mono" style="text-align:right;width:70px">'+s.count+'</td>'
       +'<td style="color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(s.sample||"")+'</td>'
       +'<td style="text-align:right;white-space:nowrap;width:200px">'
       +'<button class="act" data-host="'+esc(s.host)+'">查看快照</button> '
       +'<a class="act" href="https://web.archive.org/web/*/'+esc(s.host)+'" target="_blank" rel="noopener">网页存档</a></td></tr>';
   });
-  $("wbView").innerHTML='<div class="wbstrip"><div class="wbmeta"><span>主题 <b>'+esc(q)+'</b></span><span>站点 <b>'+list.length+'</b></span>'
+  $("wbView").innerHTML='<div class="wbstrip"><div class="wbmeta"><span>主题 <b>'+esc(q)+'</b></span>'+(d.translated?'<span>译作 <b>'+esc(d.translated)+'</b></span>':'')+'<span>站点 <b>'+list.length+'</b></span>'
     +'<span>'+(d.elapsedMs||0)+' ms</span><span style="color:var(--faint)">按归档条目数排序</span></div></div>'
     +'<table class="grid"><thead><tr><th>站点</th><th style="text-align:right">条目</th><th>示例标题</th><th style="text-align:right">操作</th></tr></thead><tbody>'+rows+'</tbody></table>';
   $("wbView").style.display="";
@@ -2314,6 +2314,9 @@ var EN={
  "主题":"Topic",
  "没有找到站点":"No sites found",
  "平台":"platform",
+ "译作":"translated as",
+ "译":"EN",
+ "双语":"both",
  "全文与目录":"full text + catalog",
  "仅 OCR 全文 ":"OCR text only ",
  "可下载":"Downloadable",

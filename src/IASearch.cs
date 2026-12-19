@@ -18,8 +18,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
-[assembly: AssemblyVersion("1.1.3.0")]
-[assembly: AssemblyFileVersion("1.1.3.0")]
+[assembly: AssemblyVersion("1.1.4.0")]
+[assembly: AssemblyFileVersion("1.1.4.0")]
 [assembly: AssemblyTitle("拾档")]
 [assembly: AssemblyProduct("ShiDang")]
 [assembly: AssemblyDescription("Internet Archive 中文检索")]
@@ -1283,6 +1283,35 @@ namespace ShiDang
             return false;
         }
 
+        readonly Dictionary<string, string> _trCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        static bool HasCjk(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            foreach (var ch in s) if (ch >= '\u4e00' && ch <= '\u9fff') return true;
+            return false;
+        }
+
+        public async Task<string> TranslateAsync(string zh, CancellationToken ct)
+        {
+            if (string.IsNullOrWhiteSpace(zh)) return null;
+            string cached;
+            if (_trCache.TryGetValue(zh, out cached)) return cached;
+            try
+            {
+                var url = "https://api.mymemory.translated.net/get?q=" + Uri.EscapeDataString(zh) + "&langpair=zh%7Cen";
+                var text = await GetAsync(url, ct).ConfigureAwait(false);
+                var resp = Json.D(Json.Obj(text), "responseData");
+                var en = Json.S(resp, "translatedText");
+                if (string.IsNullOrEmpty(en)) return null;
+                en = en.Trim();
+                if (en.IndexOf('<') >= 0) return null;
+                if (string.Equals(en, zh, StringComparison.OrdinalIgnoreCase)) return null;
+                _trCache[zh] = en;
+                return en;
+            }
+            catch { return null; }
+        }
         // 主题找站：用 archive.org 条目元数据里的 originalurl 反推站点
         static string SiteHost(string raw)
         {
@@ -1372,6 +1401,7 @@ namespace ShiDang
         public string SampleId { get; set; }
         public string Mediatype { get; set; }
         public bool Platform { get; set; }
+        public string Via { get; set; }
     }
 
     // ---------------------------------------------------------------- wayback
@@ -3207,10 +3237,36 @@ namespace ShiDang
             var t0 = Environment.TickCount;
             try
             {
-                var sites = await _ia.FindSitesAsync(q, 40, CancellationToken.None).ConfigureAwait(false);
+                string en = null;
+                var hasCjk = false;
+                foreach (var ch in q) { if (ch >= '\u4e00' && ch <= '\u9fff') { hasCjk = true; break; } }
+                if (hasCjk)
+                    en = await _ia.TranslateAsync(q, CancellationToken.None).ConfigureAwait(false);
+
+                var map = new Dictionary<string, SiteHit>(StringComparer.OrdinalIgnoreCase);
+                foreach (var s in await _ia.FindSitesAsync(q, 40, CancellationToken.None).ConfigureAwait(false))
+                {
+                    s.Via = "zh";
+                    map[s.Host] = s;
+                }
+                if (!string.IsNullOrEmpty(en))
+                {
+                    foreach (var s in await _ia.FindSitesAsync(en, 40, CancellationToken.None).ConfigureAwait(false))
+                    {
+                        SiteHit cur;
+                        if (map.TryGetValue(s.Host, out cur)) { cur.Via = "both"; cur.Count += s.Count; }
+                        else { s.Via = "en"; map[s.Host] = s; }
+                    }
+                }
+                var sites = map.Values
+                    .OrderBy(x => x.Platform ? 1 : 0)
+                    .ThenByDescending(x => Math.Min(x.Count, 10))
+                    .ThenBy(x => x.Host, StringComparer.Ordinal)
+                    .Take(60).ToList();
                 SendJson(ctx, new
                 {
                     q = q,
+                    translated = en,
                     total = sites.Count,
                     sites = sites.Select(s => new
                     {
@@ -3219,7 +3275,8 @@ namespace ShiDang
                         sample = s.Sample,
                         sampleId = s.SampleId,
                         mediatype = s.Mediatype,
-                        platform = s.Platform
+                        platform = s.Platform,
+                        via = s.Via
                     }).ToList(),
                     elapsedMs = unchecked(Environment.TickCount - t0)
                 });
