@@ -18,8 +18,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
-[assembly: AssemblyVersion("1.1.5.0")]
-[assembly: AssemblyFileVersion("1.1.5.0")]
+[assembly: AssemblyVersion("1.1.6.0")]
+[assembly: AssemblyFileVersion("1.1.6.0")]
 [assembly: AssemblyTitle("拾档")]
 [assembly: AssemblyProduct("ShiDang")]
 [assembly: AssemblyDescription("Internet Archive 中文检索")]
@@ -1941,6 +1941,27 @@ namespace ShiDang
         public int YearTo { get; set; }
     }
 
+    // OpenAI 兼容地址拼接：支持 .../v1、.../api/v3 这类版本根，以及直接粘完整的 /chat/completions
+    internal static class AiUrl
+    {
+        static readonly Regex VerEnd = new Regex(@"/v\d+(?:\.\d+)?$", RegexOptions.IgnoreCase);
+        static readonly Regex VerPath = new Regex(@"/v\d+(?:\.\d+)?/", RegexOptions.IgnoreCase);
+
+        public static string Join(string baseUrl, string suffix)
+        {
+            var b = (baseUrl ?? "").Trim().TrimEnd('/');
+            if (b.Length == 0) return "";
+            if (b.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+            {
+                if (suffix == "/chat/completions") return b;
+                b = b.Substring(0, b.Length - "/chat/completions".Length);
+            }
+            if (VerEnd.IsMatch(b)) return b + suffix;
+            if (VerPath.IsMatch(b)) return b + suffix;
+            return b + "/v1" + suffix;
+        }
+    }
+
     internal class AiClient
     {
         readonly string _base, _key, _model;
@@ -1961,9 +1982,9 @@ namespace ShiDang
 
         public AiClient(string baseUrl, string key, string model, double temp, int maxTokens, bool reasoning = false, string effort = "low", int contextChars = 6000)
         {
-            _base = baseUrl ?? "";
-            _key = key ?? "";
-            _model = model ?? "";
+            _base = (baseUrl ?? "").Trim();
+            _key = (key ?? "").Trim();
+            _model = (model ?? "").Trim();
             _temp = temp;
             _maxTokens = maxTokens;
             _reasoning = reasoning;
@@ -1978,11 +1999,7 @@ namespace ShiDang
 
         string Url()
         {
-            var b = _base.Trim().TrimEnd('/');
-            if (b.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase)) return b;
-            if (b.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)) return b + "/chat/completions";
-            if (b.IndexOf("/v1/", StringComparison.OrdinalIgnoreCase) >= 0) return b + "/chat/completions";
-            return b + "/v1/chat/completions";
+            return AiUrl.Join(_base, "/chat/completions");
         }
 
         // 主题词翻译：短提示、低 token、六秒内必回；失败一律返回 null，不抛错
@@ -2082,6 +2099,9 @@ namespace ShiDang
             return "";
         }
 
+        // 最近一次失败的真实原因（HTTP 状态 + 服务端返回）：“测试连接”直接展示这个
+        public string LastError { get; private set; } = "";
+
         async Task<string> SendAsync(string json, bool stream, Func<string, Task> onToken, CancellationToken ct)
         {
             using (var req = new HttpRequestMessage(HttpMethod.Post, Url()))
@@ -2093,6 +2113,7 @@ namespace ShiDang
                     if (!resp.IsSuccessStatusCode)
                     {
                         var err = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        LastError = "HTTP " + (int)resp.StatusCode + "：" + Text.Clip((err ?? "").Trim(), 160);
                         Log.Warn("AI 返回 " + (int)resp.StatusCode + "：" + Text.Clip(err, 200));
                         return null;
                     }
@@ -3048,9 +3069,9 @@ namespace ShiDang
                 var d = Json.Obj(Body(ctx));
                 if (d == null) { SendJson(ctx, new { ok = false }, 400); return; }
 
-                var baseUrl = Json.S(d, "aiBase");
-                var model = Json.S(d, "aiModel");
-                var key = Json.S(d, "aiKey");
+                var baseUrl = Json.S(d, "aiBase").Trim();
+                var model = Json.S(d, "aiModel").Trim();
+                var key = Json.S(d, "aiKey").Trim(); // 粘贴的 key 常带换行/空格，不 trim 会固定 401
 
                 _cfg.Ai.BaseUrl = baseUrl;
                 _cfg.Ai.Model = model;
@@ -3104,7 +3125,8 @@ namespace ShiDang
                 var reply = await ai.ChatAsync("只回复 ok", "ping", false, null, CancellationToken.None).ConfigureAwait(false);
                 sw.Stop();
                 if (string.IsNullOrWhiteSpace(reply))
-                    SendJson(ctx, new { ok = false, ms = sw.ElapsedMilliseconds, model = model, message = "模型返回空内容（HTTP 成功但 content 为空）" });
+                    SendJson(ctx, new { ok = false, ms = sw.ElapsedMilliseconds, model = model,
+                        message = string.IsNullOrEmpty(ai.LastError) ? "模型返回空内容（HTTP 成功但 content 为空）" : ai.LastError });
                 else
                     SendJson(ctx, new { ok = true, ms = sw.ElapsedMilliseconds, model = model, message = "", reply = Text.Clip(reply, 80) });
             }
@@ -3122,13 +3144,7 @@ namespace ShiDang
 
         static string ModelsUrl(string baseUrl)
         {
-            var b = (baseUrl ?? "").Trim().TrimEnd('/');
-            if (b.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
-                b = b.Substring(0, b.Length - "/chat/completions".Length);
-            if (b.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)) return b + "/models";
-            var i = b.IndexOf("/v1/", StringComparison.OrdinalIgnoreCase);
-            if (i >= 0) return b.Substring(0, i + 3) + "/models";
-            return b + "/v1/models";
+            return AiUrl.Join(baseUrl, "/models");
         }
 
         async Task HandleModels(HttpListenerContext ctx)
@@ -3137,7 +3153,7 @@ namespace ShiDang
             {
                 var d = Json.Obj(Body(ctx));
                 var baseUrl = Json.S(d, "aiBase").Trim();
-                var key = Json.S(d, "aiKey");
+                var key = Json.S(d, "aiKey").Trim();
                 if (string.IsNullOrEmpty(baseUrl)) baseUrl = _cfg.Ai.BaseUrl;
                 if (string.IsNullOrEmpty(key) && SameAiBase(baseUrl, _cfg.Ai.BaseUrl)) key = KeyStore.Unprotect(_cfg.Ai.KeyCipher);
                 if (string.IsNullOrEmpty(baseUrl)) { SendJson(ctx, new { ok = false, message = "接口地址为空" }, 400); return; }
@@ -3155,7 +3171,9 @@ namespace ShiDang
                             var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
                             if (!resp.IsSuccessStatusCode)
                             {
-                                SendJson(ctx, new { ok = false, code = (int)resp.StatusCode, message = Text.Clip(body, 240), url = url }, 502);
+                                // 网关 401 有时不返回响应体：此时至少把状态码和实际请求地址抛给界面
+                                var msg = string.IsNullOrWhiteSpace(body) ? ("HTTP " + (int)resp.StatusCode + "：" + url) : Text.Clip(body, 240);
+                                SendJson(ctx, new { ok = false, code = (int)resp.StatusCode, message = msg, url = url }, 502);
                                 return;
                             }
                             var parsed = Json.Parse(body);

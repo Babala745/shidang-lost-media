@@ -2051,7 +2051,7 @@ function loadCfg(){
 $("saveCfg").onclick=function(){
   var base=$("aiBase").value.trim(),model=$("aiModel").value.trim(),key=$("aiKey").value;
   if(!base){toast("请填写接口地址",true);$("aiBase").focus();return;}
-  if(!model){toast("请填写模型名；只填密钥不会启用 AI",true);$("aiModel").focus();return;}
+  if(!model){toast("请填写模型名：可直接手填（如 deepseek-chat），不必先获取列表",true);$("aiModel").focus();return;}
   if(!key&&!S.hasKey){toast("请填写 API 密钥",true);$("aiKey").focus();return;}
   var body={aiBase:base,aiModel:model,
     aiKey:key,temperature:parseFloat($("aiTemp").value)||0.2,
