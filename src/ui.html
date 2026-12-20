@@ -1074,7 +1074,7 @@ $("caseItems").addEventListener("click",function(e){
   }
   if(e.target.closest("[data-cdel]")){
     if(!c)return;
-    if(!confirm("删除线索「"+c.name+"」？条目不会被删除。"))return;
+    if(!confirm(isEn()?("Delete clue \""+c.name+"\"? Items themselves are not deleted."):("删除线索「"+c.name+"」？条目不会被删除。")))return;
     postCase({op:"delete",caseId:c.id}).then(function(){CURCASE=null;renderCaseList();toast("已删除");});
     return;
   }
@@ -1176,7 +1176,7 @@ $("batchAvail").onclick=function(){
     }).catch(function(){miss++;});
   })).then(function(){
     btn.disabled=false;btn.textContent="检查可用性";
-    toast("可下载 "+free+" · 受限 "+lock+(miss?(" · 无法判断 "+miss):""));
+    toast(isEn()?("Downloadable "+free+" · restricted "+lock+(miss?(" · unknown "+miss):"")):("可下载 "+free+" · 受限 "+lock+(miss?(" · 无法判断 "+miss):"")));
   });
 };
 $("batchCase").onclick=function(){pickCaseFor(pickedItems());};
@@ -1344,9 +1344,10 @@ function paintRows(){
 function renderArchive(d){
   S.total=d.total||0;S.items=d.items||[];S.data=d;
   if(d.facets)renderFacets(d.facets);
-  $("countChip").textContent=fmt(S.total)+" 条";
+  $("countChip").textContent=fmt(S.total)+(isEn()?" results":" 条");
   log("← "+fmt(S.total)+" 条 · "+d.elapsedMs+" ms","ok");
-  setStatus('<span class="dot"></span>共 <b>'+fmt(S.total)+'</b> 条 · '+({smart:"全文与目录",fts:"仅 OCR 全文",catalogue:"仅元数据目录"}[d.channel]||d.channel)+
+  var chName=({smart:"全文与目录",fts:"仅 OCR 全文",catalogue:"仅元数据目录"}[d.channel]||d.channel);
+  setStatus('<span class="dot"></span>'+(isEn()?('<b>'+fmt(S.total)+'</b> '+T("条")+' · '+T(chName)):('共 <b>'+fmt(S.total)+'</b> 条 · '+chName))+
     (d.elapsedMs?" · "+d.elapsedMs+" ms":""), "");
   $("notice").innerHTML=(function(){
     var parts=[];
@@ -1503,7 +1504,7 @@ function run(mode,keepPage){
     setStatus('<span class="dot off"></span>检索失败');
     log("检索失败："+err.message,"err");
   }).then(function(){if(my===seq)S.loading=false;});
-  }catch(e){S.loading=false;toast("检索启动失败："+e.message,true);}
+  }catch(e){S.loading=false;toast(isEn()?("Search failed to start: "+e.message):("检索启动失败："+e.message),true);}
 }
 
 /* ---------------- ai ---------------- */
@@ -1602,8 +1603,10 @@ function renderSites(d,q){
   if(!list.length){
     if($("wbView"))$("wbView").style.display="none";
     if($("state")){ $("state").style.display="";
-      $("state").innerHTML='<h3>没有找到站点</h3><p>「'+esc(q)+'」在已归档条目的元数据里没有匹配到站点。试试更常见的关键词，或切到「档案」页用全文检索。</p>'; }
-    setStatus('<span class="dot off"></span>0 个站点');
+      $("state").innerHTML=isEn()
+        ? '<h3>No sites found</h3><p>"'+esc(q)+'" matched no sites in archived item metadata. Try a more common keyword, or switch to the Archive tab for full-text search.</p>'
+        : '<h3>没有找到站点</h3><p>「'+esc(q)+'」在已归档条目的元数据里没有匹配到站点。试试更常见的关键词，或切到「档案」页用全文检索。</p>'; }
+    setStatus('<span class="dot off"></span>'+(isEn()?'0 sites':'0 个站点'));
     return;
   }
   var rows="";
@@ -1615,7 +1618,7 @@ function renderSites(d,q){
       +'<button class="act" data-host="'+esc(s.host)+'">查看快照</button> '
       +'<a class="act" href="https://web.archive.org/web/*/'+esc(s.host)+'" target="_blank" rel="noopener">网页存档</a></td></tr>';
   });
-  $("wbView").innerHTML='<div class="wbstrip"><div class="wbmeta"><span>主题 <b>'+esc(q)+'</b></span>'+(d.translated?'<span>译作 <b>'+esc(d.translated)+'</b></span>':'')+'<span>站点 <b>'+list.length+'</b></span>'
+  $("wbView").innerHTML='<div class="wbstrip"><div class="wbmeta"><span>主题 <b>'+esc(q)+'</b></span>'+(d.translated?'<span>译作 <b>'+esc(d.translated)+'</b></span>':(d.expanded?'<span>扩展 <b>'+esc(d.expanded)+'</b></span>':''))+'<span>站点 <b>'+list.length+'</b></span>'
     +'<span>'+(d.elapsedMs||0)+' ms</span><span style="color:var(--faint)">按归档条目数排序</span></div></div>'
     +'<table class="grid"><thead><tr><th>站点</th><th style="text-align:right">条目</th><th>示例标题</th><th style="text-align:right">操作</th></tr></thead><tbody>'+rows+'</tbody></table>';
   $("wbView").style.display="";
@@ -1627,7 +1630,7 @@ function renderSites(d,q){
       runWb();
     };
   });
-  setStatus('<span class="dot"></span><b>'+list.length+'</b> 个站点 · '+esc(q));
+  setStatus('<span class="dot"></span><b>'+list.length+'</b> '+(isEn()?'sites':'个站点')+' · '+esc(q));
 }
 function runWb(more){
   S.q=($("q").value||"").trim();MODEQ[S.mode]=S.q;
@@ -1687,7 +1690,7 @@ function renderWb(d){
   var snaps=d.snapshots||[];S.wb={snaps:snaps,sel:[],nearest:d.nearest};
   S.wbUrl=d.url;
   $("wbDiff").disabled=true;$("wbExport").disabled=!snaps.length;
-  $("countChip").textContent=snaps.length+" 个快照";
+  $("countChip").textContent=snaps.length+(isEn()?" snapshots":" 个快照");
   log("← "+snaps.length+" 个快照 · "+d.url,"ok");
 
   if(!snaps.length){
@@ -1743,7 +1746,7 @@ function renderWb(d){
   if($("grid"))$("grid").style.display="none";
   if($("state"))$("state").style.display="none";
   $("pager").style.display="none";
-  setStatus('<span class="dot"></span><b>'+snaps.length+'</b> 个快照 · '+esc(d.url), d.elapsedMs?d.elapsedMs+" ms":"");
+  setStatus('<span class="dot"></span><b>'+snaps.length+'</b> '+(isEn()?'snapshots':'个快照')+' · '+esc(d.url), d.elapsedMs?d.elapsedMs+" ms":"");
 }
 function siteExt(u){
   var p=String(u||"").split("?")[0].split("#")[0];
@@ -1800,7 +1803,7 @@ function renderSite(d){
   if($("grid"))$("grid").style.display="none";
   if($("state"))$("state").style.display="none";
   $("pager").style.display="none";
-  setStatus('<span class="dot"></span><b>'+shown.length+'</b> 个文件 · '+esc((S.siteData&&S.siteData.url)||""), S.siteData&&S.siteData.elapsedMs?S.siteData.elapsedMs+" ms":"");
+  setStatus('<span class="dot"></span><b>'+shown.length+'</b> '+(isEn()?'files':'个文件')+' · '+esc((S.siteData&&S.siteData.url)||""), S.siteData&&S.siteData.elapsedMs?S.siteData.elapsedMs+" ms":"");
 }
 function downloadSelected(){
   var urls=Object.keys(S.siteSel||{}).filter(function(k){return S.siteSel[k];});
@@ -1970,7 +1973,7 @@ function loadWatch(){
 }
 function renderWatch(){
   var body=$("watchBody");if(!body)return;
-  if(!WATCH.length){body.innerHTML='<div class="libempty">还没有监视的站点。在网页回溯查询后点「监视」。</div>';return;}
+  if(!WATCH.length){body.innerHTML='<div class="libempty">'+(isEn()?'No watched sites yet. Search in Wayback, then tap Watch.':'还没有监视的站点。在网页回溯查询后点「监视」。')+'</div>';return;}
   body.innerHTML=WATCH.map(function(s,i){
     return '<div class="librow" data-wi="'+i+'"><span class="lt">'+esc(s.url)+'</span>'
       +'<span class="lm">'+(s.hasNew?'<span style="color:var(--warn)">有新快照 </span>':'')
@@ -2311,6 +2314,7 @@ var EN={
  "网页存档":"Web archive",
  "站点":"Sites",
  "示例标题":"Sample title",
+ "操作":"Actions",
  "主题":"Topic",
  "没有找到站点":"No sites found",
  "平台":"platform",
@@ -2341,7 +2345,186 @@ var EN={
  "英文":"English",
  "下载":"Downloads",
  "打开":"Open",
- "跨语言":"cross-lang"
+ "跨语言":"cross-lang",
+ "条":"results",
+ "条 ·":"results ·",
+ "共":"Total",
+ "个站点":"sites",
+ "个快照":"snapshots",
+ "个文件":"files",
+ "个":"items",
+ "按归档条目数排序":"sorted by archived items",
+ "年份":"Year",
+ "包含子页面":"Include subpages",
+ "站点文件清单":"Site file list",
+ "监视":"Watch",
+ "导出 CSV":"Export CSV",
+ "比对所选":"Compare selected",
+ "状态":"Status",
+ "全部":"All",
+ "按内容去重":"Collapse by content",
+ "最新优先":"Newest first",
+ "扩展名":"Extension",
+ "清除":"Clear",
+ "应用":"Apply",
+ "关闭":"Close",
+ "取消":"Cancel",
+ "保存设置":"Save settings",
+ "更多 ▾":"More ▾",
+ "时间":"Time",
+ "原始地址":"Original URL",
+ "大小":"Size",
+ "捕获时间":"Captured",
+ "快照":"Snapshots",
+ "区间":"Range",
+ "内容变化":"Content changes",
+ "次":"times",
+ "已降级查询":"degraded query",
+ "最近可用":"Nearest available",
+ "未变化":"unchanged",
+ "最新":"latest",
+ "最早":"earliest",
+ "原始":"raw",
+ "时间线":"Timeline",
+ "加载更多":"Load more",
+ "加载更多…":"Loading more…",
+ "下载选中":"Download selected",
+ "站点文件":"Site files",
+ "范围":"Range",
+ "已显示":"Showing",
+ "本地缓存":"cached locally",
+ "无扩展名":"no extension",
+ "(无扩展名)":"(no extension)",
+ "继续读取下一页 CDX 游标":"continue with the next CDX cursor",
+ "再取 200 条会重新扫描一次 CDX":"fetching 200 more re-scans CDX",
+ "查询 CDX 索引…":"Querying CDX index…",
+ "无快照":"No snapshots",
+ "无站点文件":"No site files",
+ "查询失败":"Query failed",
+ "查询失败。":"Query failed.",
+ "找站失败":"Site search failed",
+ "按主题找站…":"Finding sites by topic…",
+ "就绪":"Ready",
+ "本地服务未响应":"Local service not responding",
+ "检索失败":"Search failed",
+ "AI 检索中…":"AI searching…",
+ "没有站点文件记录":"No site file records",
+ "该网址没有快照":"No snapshots for this URL",
+ "状态已更新":"Status updated",
+ "备注已保存":"Note saved",
+ "已重命名":"Renamed",
+ "已删除":"Deleted",
+ "已移出线索":"Removed from clue",
+ "已加入 ":"Added ",
+ "线索名称":"Clue name",
+ "未命名线索":"Untitled clue",
+ "新建线索":"New clue",
+ "重命名":"Rename",
+ "删除":"Delete",
+ "移除":"Remove",
+ "备注 / 线索来源":"Note / source",
+ "备注":"Note",
+ "还没有线索。":"No clues yet.",
+ "点“新建线索”开始。":"Start with “New clue”.",
+ "还没有收藏。在结果行或详情里点 ☆。":"No favorites yet. Tap ☆ on a result row or in details.",
+ "还没有检索记录。":"No searches yet.",
+ "检查":"Check",
+ "检查中…":"Checking…",
+ "未检查":"never checked",
+ "有新快照 ":"new snapshot ",
+ "最新 ":"latest ",
+ "条线索":"clues",
+ "已启用“排除受限”":"Exclude-restricted is on",
+ "核对可用性":"Check availability",
+ "线索":"Clues",
+ "哨兵监视":"Watched",
+ "清除筛选":"Clear filters",
+ "应用筛选":"Apply filters",
+ "起始年份":"From year",
+ "结束年份":"To year",
+ "标题包含":"Title contains",
+ "创建者":"Creator",
+ "主题词":"Subject",
+ "排除":"Exclude",
+ "精确匹配":"Exact match",
+ "期间":"Period",
+ "查询":"Search",
+ "预设":"Presets",
+ "作者":"Creator",
+ "精确":"Exact",
+ "法文":"French",
+ "德文":"German",
+ "俄文":"Russian",
+ "葡萄牙文":"Portuguese",
+ "西班牙文":"Spanish",
+ "退出程序":"Quit",
+ "设置":"Settings",
+ "AI 接口（OpenAI 兼容）":"AI endpoint (OpenAI compatible)",
+ "接口地址":"Endpoint",
+ "API 密钥":"API key",
+ "模型名":"Model",
+ "采样温度":"Temperature",
+ "推理模型":"Reasoning model",
+ "是，按推理模型发送":"Yes, send as reasoning model",
+ "推理强度":"Reasoning effort",
+ "low（省 token）":"low (fewer tokens)",
+ "不发送":"Do not send",
+ "测试连接":"Test connection",
+ "获取模型列表":"List models",
+ "可填到 /v1，或完整 /v1/chat/completions；留空则关闭 AI。":"Can be /v1 or a full /v1/chat/completions URL; leave empty to disable AI.",
+ "以当前 Windows 用户凭据加密保存，仅存本机。":"Encrypted with the current Windows user key; stored locally only.",
+ "已选":"Selected",
+ "左侧选择或新建一条线索。":"Select or create a clue on the left.",
+ "导出 Markdown":"Export Markdown",
+ "快照哨兵":"Snapshot sentinel",
+ "在网页回溯查询结果页点「监视」添加；「检查」会查询该站最新快照时间。":"Add via “Watch” on the Wayback results page; “Check” queries the latest snapshot time.",
+ "收藏与检索历史":"Favorites and search history",
+ "输入域名或网址，查询它在 Wayback 中的历史快照。":"Enter a domain or URL to list its Wayback snapshots.",
+ "全文通道不可用":"Full-text channel unavailable",
+ "档案馆检索失败":"Archive search failed",
+ "已降级到基础检索":"Degraded to basic search",
+ "跨语言召回超时，已跳过（不影响本次结果）":"Cross-language recall timed out; skipped (results unaffected)",
+ "地址、密钥或模型为空":"Endpoint, key or model is empty",
+ "模型返回空内容（HTTP 成功但 content 为空）":"Model returned empty content (HTTP OK, empty content)",
+ "接口地址为空":"Endpoint is empty",
+ "请先填写 API 密钥":"Enter the API key first",
+ "关键词为空":"Keyword is empty",
+ "缺少下载地址":"Download URL missing",
+ "缺少地址":"URL missing",
+ "缺少快照":"Snapshot missing",
+ "更新清单缺少 sha256，已拒绝安装":"Manifest has no sha256; install refused",
+ "只允许 HTTPS 更新地址":"Only HTTPS update URLs are allowed",
+ "更新地址不在允许的主机列表内":"Update URL host is not allowed",
+ "校验失败，安装包可能不完整":"Verification failed; the installer may be incomplete",
+ "安装程序已启动，本程序即将退出。":"Installer started; this app will exit.",
+ "CDX 按 URL 去重超时，已降级为快速查询 + 本地去重；结果可能不全，可用扩展名过滤或缩小目录范围提高准确性":"CDX URL-dedupe timed out; fell back to fast query + local dedupe. Results may be incomplete — filter by extension or narrow the directory.",
+ "没有找到站点。可以换一个更通用的主题词，或者到档案页用全文检索继续找。":"No sites found. Try a broader topic, or use full-text search on the Archive tab.",
+ "已启用“排除受限”，全文通道已跳过；结果排除标记为受限的条目，下载可用性以详情为准":"Exclude-restricted is on; full-text channel skipped. Items flagged restricted are excluded; check details for download availability.",
+ "舒适":"Comfortable",
+ "已收藏":"Favorited",
+ "取消收藏":"Unfavorite",
+ "已取消收藏":"Unfavorited",
+ "复制失败":"Copy failed",
+ "待查":"To check",
+ "有线索":"Has leads",
+ "部分发现":"Partially found",
+ "已找到":"Found",
+ "存在性待定":"Existence unknown",
+ "加入失败":"Failed to add",
+ "默认线索":"Default clue",
+ "先选择条目":"Select items first",
+ "可直接下载":"Directly downloadable",
+ "仅借阅 / 受限":"Lending only / restricted",
+ "下一步":"Next steps",
+ "站外对照":"Compare elsewhere",
+ "请输入关键词":"Enter a keyword",
+ "尚未配置 AI 接口":"AI endpoint not configured",
+ "永久跳转":"Permanent redirect",
+ "临时跳转":"Temporary redirect",
+ "禁止":"Forbidden",
+ "不可用":"Unavailable",
+ "扩展":"expanded to",
+ "跨语言结果":"Cross-language results",
 };
 function T(s){return isEn()?(EN[s]||s):s;}
 var ENP=[
@@ -2351,7 +2534,26 @@ var ENP=[
  [/^([\d.,]+) 条$/, "$1 items"],
  [/^显示全部 (\d+) 项$/, "Show all $1"],
  [/^标题包含「(.+)」$/, "Title contains \"$1\""],
- [/^标签含「(.+)」$/, "Tagged \"$1\""]
+ [/^标签含「(.+)」$/, "Tagged \"$1\""],
+ [/^(.+) 条线索$/, "$1 clues"],
+ [/^扩展名 (.+)$/, "extension $1"],
+ [/^已显示 (\d+) 条$/, "Showing $1"],
+ [/^相似度 ([\d.]+)% · 新增 (\d+) 行 · 删除 (\d+) 行$/, "similarity $1% · $2 lines added · $3 removed"],
+ [/^比对 (.+)$/, "Compare $1"],
+ [/^(.+) 个快照$/, "$1 snapshots"],
+ [/^(.+) 个文件$/, "$1 files"],
+ [/^(.+) 个站点$/, "$1 sites"],
+ [/^「(.+)」在已归档条目的元数据里没有匹配到站点。$/, "\"$1\" matched no sites in archived item metadata."],
+ [/^(\d{4})–(\d{4})$/, "$1–$2"],
+ [/^已扩展中文变体（\+(\d+) 条）$/, "Chinese variants expanded (+$1)"],
+ [/^(.+)；已扩展中文变体（\+(\d+) 条）$/, "$1; Chinese variants expanded (+$2)"],
+ [/^含跨语言结果（(.+) 条来自「(.+)」；总数取较大通道）$/, "Cross-language results included ($1 from \"$2\"; larger channel used)"],
+ [/^AI 作答失败：([\s\S]+)$/, "AI answer failed: $1"],
+ [/^AI 检索失败：([\s\S]+)$/, "AI search failed: $1"],
+ [/^(.+)；跨语言召回超时，已跳过（不影响本次结果）$/, "$1; cross-language recall timed out and was skipped"],
+ [/^拾档仅做检索、排序与呈现[\s\S]*$/, "ShiDang only searches, ranks and presents; it never stores or mirrors source texts. Data comes from the public Internet Archive APIs; full-text search covers its OCR text, while lending-restricted items expose metadata only."],
+ [/^正在从已归档条目的元数据中反查与「(.+)」相关的站点，约 (\d+)[–-](\d+) 秒…$/, "Looking up sites related to \"$1\" in archived item metadata — usually 5–20 s…"],
+ [/^可能原因：网络不可达、官方限流（429）、CDX 暂时不可用。$/, "Possible causes: network unreachable, rate limiting (429), CDX temporarily unavailable."]
 ];
 function trText(s){
   if(EN[s]!==undefined)return EN[s];

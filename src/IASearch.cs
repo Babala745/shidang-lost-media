@@ -18,8 +18,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
-[assembly: AssemblyVersion("1.1.4.0")]
-[assembly: AssemblyFileVersion("1.1.4.0")]
+[assembly: AssemblyVersion("1.1.5.0")]
+[assembly: AssemblyFileVersion("1.1.5.0")]
 [assembly: AssemblyTitle("拾档")]
 [assembly: AssemblyProduct("ShiDang")]
 [assembly: AssemblyDescription("Internet Archive 中文检索")]
@@ -714,7 +714,7 @@ namespace ShiDang
             return d;
         }
 
-        static char Simp(char c)
+        public static char Simp(char c)
         {
             char s;
             return T2S.TryGetValue(c, out s) ? s : c;
@@ -1296,21 +1296,123 @@ namespace ShiDang
         {
             if (string.IsNullOrWhiteSpace(zh)) return null;
             string cached;
-            if (_trCache.TryGetValue(zh, out cached)) return cached;
+            if (TryCache(zh, out cached)) return cached;
             try
             {
-                var url = "https://api.mymemory.translated.net/get?q=" + Uri.EscapeDataString(zh) + "&langpair=zh%7Cen";
-                var text = await GetAsync(url, ct).ConfigureAwait(false);
-                var resp = Json.D(Json.Obj(text), "responseData");
-                var en = Json.S(resp, "translatedText");
-                if (string.IsNullOrEmpty(en)) return null;
-                en = en.Trim();
-                if (en.IndexOf('<') >= 0) return null;
-                if (string.Equals(en, zh, StringComparison.OrdinalIgnoreCase)) return null;
-                _trCache[zh] = en;
-                return en;
+                // 翻译是可选增强：单独限时六秒，超时/报错/返回原文一律静默返回 null
+                using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    cts.CancelAfter(TranslateTimeoutMs);
+                    var url = "https://api.mymemory.translated.net/get?q=" + Uri.EscapeDataString(zh) + "&langpair=zh%7Cen";
+                    var text = await GetAsync(url, cts.Token).ConfigureAwait(false);
+                    if (string.IsNullOrEmpty(text) || text.TrimStart().StartsWith("<", StringComparison.Ordinal)) return null;
+                    var root = Json.Obj(text);
+                    if (root == null) return null;
+                    var status = Json.I(root, "responseStatus");
+                    if (status != 0 && status != 200) return null;
+                    var resp = Json.D(root, "responseData");
+                    var en = Json.S(resp, "translatedText");
+                    if (string.IsNullOrEmpty(en)) return null;
+                    en = en.Trim();
+                    if (en.IndexOf('<') >= 0) return null;
+                    if (en.IndexOf("MYMEMORY WARNING", StringComparison.OrdinalIgnoreCase) >= 0) return null;
+                    if (string.Equals(en, zh, StringComparison.OrdinalIgnoreCase)) return null;
+                    if (_trCache.Count < 500) _trCache[zh] = en;
+                    return en;
+                }
             }
             catch { return null; }
+        }
+
+        const int TranslateTimeoutMs = 6000;
+
+        bool TryCache(string zh, out string en)
+        {
+            en = null;
+            try { return _trCache.TryGetValue(zh, out en) && !string.IsNullOrEmpty(en); }
+            catch { return false; }
+        }
+
+        // 兜底长尾查询：排除平台站，让新近归档的中小站浮上来
+        static string SiteExclusions()
+        {
+            var sb = new StringBuilder();
+            foreach (var p in PlatformHosts.OrderBy(x => x, StringComparer.Ordinal))
+                sb.Append(" -originalurl:*").Append(p).Append('*');
+            return sb.ToString();
+        }
+
+        // 只排掉最重的几家，兼顾“去重度集中”与站点数量
+        static readonly string[] HeavyHosts = { "bilibili.com", "youtube.com", "youtu.be", "github.com", "douyin.com" };
+
+        static string HeavyExclusions()
+        {
+            var sb = new StringBuilder();
+            foreach (var p in HeavyHosts) sb.Append(" -originalurl:*").Append(p).Append('*');
+            return sb.ToString();
+        }
+
+        // 离线主题词典：不联网、不占配额，中文主题词直接给出英文检索词
+        internal static class ZhEnLexicon
+        {
+            static readonly Dictionary<string, string[]> Map = new Dictionary<string, string[]>(StringComparer.Ordinal)
+            {
+                {"音乐", new[]{"music"}}, {"歌曲", new[]{"song","songs"}}, {"流行歌", new[]{"pop song"}},
+                {"粤语", new[]{"cantonese"}}, {"国语", new[]{"mandarin"}}, {"闽南", new[]{"hokkien"}},
+                {"流行音乐", new[]{"pop music"}}, {"摇滚", new[]{"rock"}},
+                {"民谣", new[]{"folk"}}, {"古典", new[]{"classical"}}, {"爵士", new[]{"jazz"}},
+                {"粤语流行", new[]{"cantopop", "cantonese pop"}}, {"失传媒体", new[]{"lost media"}},
+                {"戏曲", new[]{"opera"}}, {"京剧", new[]{"peking opera"}}, {"越剧", new[]{"yue opera"}},
+                {"相声", new[]{"crosstalk"}}, {"小品", new[]{"sketch"}}, {"评书", new[]{"storytelling"}},
+                {"儿歌", new[]{"children song"}}, {"童谣", new[]{"nursery rhyme"}}, {"合唱", new[]{"choir"}},
+                {"动画", new[]{"animation","cartoon"}}, {"卡通", new[]{"cartoon"}}, {"动漫", new[]{"anime"}},
+                {"木偶", new[]{"puppet"}}, {"皮影", new[]{"shadow puppet"}}, {"剪纸", new[]{"paper cut"}},
+                {"电影", new[]{"film","movie"}}, {"影片", new[]{"film"}}, {"电视剧", new[]{"tv series"}},
+                {"电视", new[]{"television"}}, {"节目", new[]{"program"}}, {"栏目", new[]{"tv program"}},
+                {"广播", new[]{"radio"}}, {"广播剧", new[]{"radio drama"}}, {"录音", new[]{"recording"}},
+                {"磁带", new[]{"cassette"}}, {"录像", new[]{"video tape"}}, {"光盘", new[]{"cd"}},
+                {"综艺", new[]{"variety show"}}, {"晚会", new[]{"gala"}}, {"纪录片", new[]{"documentary"}},
+                {"新闻", new[]{"news"}}, {"天气预报", new[]{"weather forecast"}}, {"广告", new[]{"advertisement"}},
+                {"教学", new[]{"educational"}}, {"教材", new[]{"textbook"}}, {"课本", new[]{"textbook"}},
+                {"游戏", new[]{"game"}}, {"电子游戏", new[]{"video game"}}, {"手游", new[]{"mobile game"}},
+                {"小说", new[]{"novel"}}, {"杂志", new[]{"magazine"}}, {"报纸", new[]{"newspaper"}},
+                {"漫画", new[]{"comics","manga"}}, {"绘本", new[]{"picture book"}}, {"连环画", new[]{"comic book"}},
+                {"儿童", new[]{"children"}}, {"少儿", new[]{"kids"}}, {"青少年", new[]{"teen"}},
+                {"教程", new[]{"tutorial"}}, {"讲座", new[]{"lecture"}}, {"公开课", new[]{"open course"}},
+                {"体育", new[]{"sports"}}, {"比赛", new[]{"match"}}, {"奥运", new[]{"olympic"}},
+                {"舞蹈", new[]{"dance"}}, {"戏剧", new[]{"theater"}}, {"话剧", new[]{"stage play"}},
+                {"朗诵", new[]{"recitation"}}, {"配音", new[]{"dubbing"}}, {"译制", new[]{"dubbed"}},
+                {"老电影", new[]{"old film"}}, {"老歌", new[]{"old song"}},
+                {"绝版", new[]{"out of print"}}, {"片段", new[]{"clip"}},
+                {"片头", new[]{"intro"}}, {"主题曲", new[]{"theme song"}}, {"插曲", new[]{"soundtrack"}},
+                {"电台", new[]{"radio station"}}, {"电视台", new[]{"tv station"}}, {"频道", new[]{"channel"}},
+                {"栏目剧", new[]{"tv drama"}}, {"情景剧", new[]{"sitcom"}}, {"木偶剧", new[]{"puppet show"}},
+                {"水墨", new[]{"ink painting"}}, {"剪纸片", new[]{"paper cut animation"}},
+                {"折纸", new[]{"origami"}}, {"木刻", new[]{"woodcut"}}, {"海报", new[]{"poster"}},
+                {"封面", new[]{"cover"}}, {"说明书", new[]{"manual"}}, {"节目单", new[]{"programme"}}
+            };
+
+            // 中文查询 → 英文检索词（最多 3 个），简体化后按最长匹配
+            public static List<string> Terms(string zh)
+            {
+                var res = new List<string>();
+                if (string.IsNullOrWhiteSpace(zh)) return res;
+                var s = new StringBuilder(zh.Length);
+                foreach (var ch in zh) s.Append(Text.Simp(ch));
+                var q = s.ToString();
+                var hits = new List<KeyValuePair<string, string[]>>();
+                foreach (var kv in Map)
+                    if (q.IndexOf(kv.Key, StringComparison.Ordinal) >= 0) hits.Add(kv);
+                if (hits.Count == 0) return res;
+                hits.Sort((a, b) => b.Key.Length.CompareTo(a.Key.Length));
+                // 只取最长命中：短词（如“粤语”）不抢长词（“粤语流行”），避免宽词泛滥
+                foreach (var alt in hits[0].Value)
+                {
+                    if (!res.Contains(alt, StringComparer.OrdinalIgnoreCase)) res.Add(alt);
+                    if (res.Count >= 3) break;
+                }
+                return res;
+            }
         }
         // 主题找站：用 archive.org 条目元数据里的 originalurl 反推站点
         static string SiteHost(string raw)
@@ -1342,53 +1444,98 @@ namespace ShiDang
             return sb.ToString().Trim();
         }
 
+        // 主题找站：web 类三页 + 兜底五页 + 归档时间倒序 + 排除平台站的长尾，全部并发
         public async Task<List<SiteHit>> FindSitesAsync(string q, int want, CancellationToken ct)
         {
-            var kw = LuceneSafe(q);
+            // 允许 "music OR songs" 这种多项检索
+            var terms = q.Split(new[] { " OR " }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(LuceneSafe).Where(t => t.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(4).ToList();
+            if (terms.Count == 0) return new List<SiteHit>();
+            var kw = terms.Count == 1 ? terms[0] : "(" + string.Join(" OR ", terms) + ")";
             var map = new Dictionary<string, SiteHit>(StringComparer.OrdinalIgnoreCase);
-            if (kw.Length == 0) return new List<SiteHit>();
-            await CollectSitesAsync("(" + kw + ") AND mediatype:web", 200, map, ct).ConfigureAwait(false);
-            if (map.Count < 6)
-                await CollectSitesAsync("(" + kw + ") AND originalurl:*", 150, map, ct).ConfigureAwait(false);
+            var gate = new object();
+            var tasks = new List<Task>();
+            for (var p = 1; p <= 3; p++)
+                tasks.Add(CollectSitesAsync("(" + kw + ") AND mediatype:web", 200, p, null, map, gate, ct));
+            for (var p = 1; p <= 5; p++)
+                tasks.Add(CollectSitesAsync("(" + kw + ") AND originalurl:*", 200, p, null, map, gate, ct));
+            tasks.Add(CollectSitesAsync("(" + kw + ") AND originalurl:*", 200, 1, "publicdate desc", map, gate, ct));
+            tasks.Add(CollectSitesAsync("(" + kw + ") AND originalurl:*" + SiteExclusions(), 1000, 1, "publicdate desc", map, gate, ct));
+            tasks.Add(CollectSitesAsync("(" + kw + ") AND originalurl:*" + HeavyExclusions(), 1000, 1, "publicdate desc", map, gate, ct));
+            // 整体封顶：慢页不等，用已聚合的结果
+            var all = Task.WhenAll(tasks);
+            try { await Task.WhenAny(all, Task.Delay(SitesOverallBudgetMs, ct)).ConfigureAwait(false); }
+            catch { }
+            // 全部失败（如 archive.org 不可达）时明确报错，不伪装成“没有站点”
+            if (map.Count == 0 && tasks.Any(t => t.IsFaulted || t.IsCanceled))
+                throw new HttpRequestException("档案馆检索失败");
             return map.Values
-                .OrderBy(x => x.Platform ? 1 : 0)
-                .ThenByDescending(x => x.Count)
+                .OrderByDescending(x => (x.Platform ? PlatformWeight : 1.0) * Math.Min(x.Count, 10))
+                .ThenBy(x => x.Platform ? 1 : 0)
                 .ThenBy(x => x.Host, StringComparer.Ordinal)
                 .Take(want).ToList();
         }
 
-        async Task CollectSitesAsync(string query, int rows, Dictionary<string, SiteHit> map, CancellationToken ct)
+        const double PlatformWeight = 0.2;
+        const int SiteCountCap = 10;
+        const int SiteQueryTimeoutMs = 10000;
+        const int SitesOverallBudgetMs = 15000;
+
+        async Task CollectSitesAsync(string query, int rows, int page, string sort, Dictionary<string, SiteHit> map, object gate, CancellationToken ct)
         {
             var url = new StringBuilder("https://archive.org/advancedsearch.php?q=");
             url.Append(Uri.EscapeDataString(query));
             foreach (var fl in new[] { "identifier", "title", "originalurl", "mediatype" })
                 url.Append("&fl%5B%5D=").Append(fl);
-            url.Append("&rows=").Append(rows).Append("&page=1&output=json");
+            url.Append("&rows=").Append(rows).Append("&page=").Append(page).Append("&output=json");
+            if (!string.IsNullOrEmpty(sort))
+                url.Append("&sort%5B%5D=").Append(Uri.EscapeDataString(sort));
 
-            var text = await GetAsync(url.ToString(), ct).ConfigureAwait(false);
+            string text;
+            using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                cts.CancelAfter(SiteQueryTimeoutMs);
+                text = await GetAsync(url.ToString(), cts.Token).ConfigureAwait(false);
+            }
             var resp = Json.D(Json.Obj(text), "response");
             var docs = Json.A(resp, "docs");
             if (docs == null) return;
+            var found = new List<SiteHit>();
             foreach (var o in docs)
             {
                 var d = o as Dictionary<string, object>;
                 if (d == null) continue;
                 var host = SiteHost(Json.S(d, "originalurl"));
                 if (host.Length == 0) continue;
-                SiteHit hit;
-                if (!map.TryGetValue(host, out hit))
+                found.Add(new SiteHit
                 {
-                    hit = new SiteHit
+                    Host = host,
+                    Count = 1,
+                    Sample = Text.Clip(Json.S(d, "title"), 90),
+                    SampleId = Json.S(d, "identifier"),
+                    Mediatype = Json.S(d, "mediatype"),
+                    Platform = IsPlatform(host)
+                });
+            }
+            lock (gate)
+            {
+                foreach (var s in found)
+                {
+                    SiteHit hit;
+                    if (!map.TryGetValue(s.Host, out hit))
                     {
-                        Host = host,
-                        Sample = Text.Clip(Json.S(d, "title"), 90),
-                        SampleId = Json.S(d, "identifier"),
-                        Mediatype = Json.S(d, "mediatype")
-                    };
-                    hit.Platform = IsPlatform(host);
-                    map[host] = hit;
+                        map[s.Host] = s;
+                        continue;
+                    }
+                    hit.Count++;
+                    if (string.IsNullOrEmpty(hit.Sample) || hit.Sample == hit.SampleId)
+                    {
+                        hit.Sample = s.Sample;
+                        hit.SampleId = s.SampleId;
+                        hit.Mediatype = s.Mediatype;
+                    }
                 }
-                hit.Count++;
             }
         }
     }
@@ -1836,6 +1983,46 @@ namespace ShiDang
             if (b.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)) return b + "/chat/completions";
             if (b.IndexOf("/v1/", StringComparison.OrdinalIgnoreCase) >= 0) return b + "/chat/completions";
             return b + "/v1/chat/completions";
+        }
+
+        // 主题词翻译：短提示、低 token、六秒内必回；失败一律返回 null，不抛错
+        public async Task<string> TranslateAsync(string text, CancellationToken ct)
+        {
+            if (!Ready || string.IsNullOrWhiteSpace(text)) return null;
+            var payload = new Dictionary<string, object>
+            {
+                {"model", _model},
+                {"temperature", 0},
+                {"max_tokens", 48},
+                {"messages", new object[]
+                    {
+                        new Dictionary<string, object> {{"role", "system"}, {"content",
+                            "Translate the user's Chinese search keywords into English keywords for searching archive.org. " +
+                            "Reply with 1-3 short English keywords separated by |. No quotes, no explanation, no Chinese."}},
+                        new Dictionary<string, object> {{"role", "user"}, {"content", text}}
+                    }
+                }
+            };
+            try
+            {
+                using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    cts.CancelAfter(6000);
+                    var raw = await SendAsync(Json.Encode(payload), false, null, cts.Token).ConfigureAwait(false);
+                    return aiTrClean(raw);
+                }
+            }
+            catch { return null; }
+        }
+
+        static string aiTrClean(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            var s = raw.Trim();
+            if (s.StartsWith("```", StringComparison.Ordinal)) s = s.Trim('`', ' ', '\n', '\r');
+            var line = s.Split('\n')[0].Trim().Trim('"', '\'', ' ', '.');
+            if (line.Length == 0 || line.Length > 80) return null;
+            return line;
         }
 
         public async Task<string> ChatAsync(string system, string user, bool stream, Func<string, Task> onToken, CancellationToken ct)
@@ -3230,6 +3417,25 @@ namespace ShiDang
             }
         }
 
+        const int TranslateBudgetMs = 6000;
+
+        // 在线翻译结果 → 英文检索词（丢掉含中文的片段）
+        static List<string> enTerms(string en)
+        {
+            var res = new List<string>();
+            if (string.IsNullOrWhiteSpace(en)) return res;
+            foreach (var raw in en.Split(new[] { '|', ',', ';', '/' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var t = raw.Trim().Trim('"', '\'', '.', '。', '（', '）', '(', ')');
+                if (t.Length == 0 || t.Length > 40) continue;
+                var cjk = false;
+                foreach (var ch in t) if (ch >= '\u4e00' && ch <= '\u9fff') { cjk = true; break; }
+                if (cjk) continue;
+                if (!res.Contains(t, StringComparer.OrdinalIgnoreCase)) res.Add(t);
+            }
+            return res;
+        }
+
         async Task HandleSites(HttpListenerContext ctx)
         {
             var q = QS(ctx, "q").Trim();
@@ -3240,18 +3446,48 @@ namespace ShiDang
                 string en = null;
                 var hasCjk = false;
                 foreach (var ch in q) { if (ch >= '\u4e00' && ch <= '\u9fff') { hasCjk = true; break; } }
+
+                // 中文检索先开跑；英文扩展三路并行：离线词典（立即可用）→ MyMemory → 已配置的 AI 接口
+                var zhTask = _ia.FindSitesAsync(q, 60, CancellationToken.None);
+                var lexTerms = hasCjk ? IaClient.ZhEnLexicon.Terms(q) : new List<string>();
+                var enTasks = new List<Task<List<SiteHit>>>();
+                if (lexTerms.Count > 0)
+                    enTasks.Add(_ia.FindSitesAsync(string.Join(" OR ", lexTerms), 60, CancellationToken.None));
+
                 if (hasCjk)
-                    en = await _ia.TranslateAsync(q, CancellationToken.None).ConfigureAwait(false);
+                {
+                    var trTask = _ia.TranslateAsync(q, CancellationToken.None);
+                    var done = await Task.WhenAny(trTask, Task.Delay(TranslateBudgetMs)).ConfigureAwait(false);
+                    if (done == trTask) { try { en = await trTask.ConfigureAwait(false); } catch { en = null; } }
+                    if (string.IsNullOrEmpty(en))
+                    {
+                        AiClient ai = null;
+                        try { ai = BuildAi(); } catch { }
+                        if (ai != null && ai.Ready)
+                        {
+                            try { en = await ai.TranslateAsync(q, CancellationToken.None).ConfigureAwait(false); } catch { en = null; }
+                        }
+                    }
+                }
+
+                // 在线翻译结果按 | , ; / 拆成检索词；与词典重复的不再重复查
+                var remote = enTerms(en);
+                var extra = remote.Where(t => !lexTerms.Contains(t, StringComparer.OrdinalIgnoreCase)).ToList();
+                if (extra.Count > 0 && unchecked(Environment.TickCount - t0) < 9000)
+                    enTasks.Add(_ia.FindSitesAsync(string.Join(" OR ", extra.Take(3)), 60, CancellationToken.None));
 
                 var map = new Dictionary<string, SiteHit>(StringComparer.OrdinalIgnoreCase);
-                foreach (var s in await _ia.FindSitesAsync(q, 40, CancellationToken.None).ConfigureAwait(false))
+                foreach (var s in await zhTask.ConfigureAwait(false))
                 {
                     s.Via = "zh";
                     map[s.Host] = s;
                 }
-                if (!string.IsNullOrEmpty(en))
+                foreach (var t in enTasks)
                 {
-                    foreach (var s in await _ia.FindSitesAsync(en, 40, CancellationToken.None).ConfigureAwait(false))
+                    List<SiteHit> enSites;
+                    try { enSites = await t.ConfigureAwait(false); }
+                    catch { continue; }
+                    foreach (var s in enSites)
                     {
                         SiteHit cur;
                         if (map.TryGetValue(s.Host, out cur)) { cur.Via = "both"; cur.Count += s.Count; }
@@ -3259,15 +3495,17 @@ namespace ShiDang
                     }
                 }
                 var sites = map.Values
-                    .OrderBy(x => x.Platform ? 1 : 0)
-                    .ThenByDescending(x => Math.Min(x.Count, 10))
+                    .OrderByDescending(x => (x.Platform ? 0.2 : 1.0) * Math.Min(x.Count, 10))
+                    .ThenBy(x => x.Platform ? 1 : 0)
                     .ThenBy(x => x.Host, StringComparer.Ordinal)
                     .Take(60).ToList();
                 SendJson(ctx, new
                 {
                     q = q,
                     translated = en,
+                    expanded = lexTerms.Count > 0 ? string.Join(" / ", lexTerms) : null,
                     total = sites.Count,
+                    hint = sites.Count == 0 ? "没有找到站点。可以换一个更通用的主题词，或者到档案页用全文检索继续找。" : null,
                     sites = sites.Select(s => new
                     {
                         host = s.Host,
