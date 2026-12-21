@@ -1205,7 +1205,7 @@ function $(id){return document.getElementById(id);}
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
 function csvCell(x){
   var s=String(x==null?"":x);
-  if(/^[=+\-@\t\r]/.test(s)) s="'"+s;
+  if(/^[\s]*[=+\-@\t\r\n]/.test(s)) s="'"+s;
   return '"'+s.replace(/"/g,'""')+'"';
 }
 function csvText(rows){return rows.map(function(r){return r.map(csvCell).join(",");}).join("\r\n");}function fmt(n){n=Number(n)||0;if(n>=1e8)return (n/1e8).toFixed(1).replace(/\.0$/,"")+"亿";if(n>=1e4)return (n/1e4).toFixed(1).replace(/\.0$/,"")+"万";return n.toLocaleString("zh-CN");}
@@ -1298,12 +1298,17 @@ function exportSitesCsv(){
   if(!list.length){toast(isEn()?"Nothing to export":"没有可导出的站点");return;}
   var rows=[["host","items","source","platform","mediatype","sample"]];
   list.forEach(function(s){rows.push([s.host,s.count,s.via||"",s.platform?"1":"",s.mediatype||"",s.sample||""]);});
-  download("shidang-sites-"+(S.q||"query").replace(/[^\w\u4e00-\u9fff.-]+/g,"_")+".csv",csvText(rows),"text/csv");
+  download("shidang-sites-"+(S.sitesQ||"query").replace(/[^\w\u4e00-\u9fff.-]+/g,"_")+".csv",csvText(rows),"text/csv");
 }
 document.addEventListener("click",function(e){
   var r=e.target.closest("[data-relax]");
   if(r){var v=r.getAttribute("data-relax");if(v){$("q").value=v;MODEQ[S.mode]=v;run();}return;}
-  if(e.target.closest("[data-goto-archive]")){setMode("archive");run();return;}
+  if(e.target.closest("[data-goto-archive]")){
+    var gq=($("q").value||"").trim();
+    setMode("archive");
+    if(gq){$("q").value=gq;S.q=gq;MODEQ.archive=gq;}
+    run();return;
+  }
   if(e.target.closest("[data-sites-csv]")){exportSitesCsv();return;}
 });
 function state(title,body){
@@ -1374,8 +1379,9 @@ function renderArchive(d){
     var extra="";
     if(ws.length>1){
       var longest=ws.slice().sort(function(a,b){return b.length-a.length;})[0];
-      var subset=ws.filter(function(x){return x!==longest;}).join(" ");
-      extra+=' <button class="btn" data-relax="'+esc(subset)+'">'+(isEn()?('Retry without "'+esc(longest)+'"'):('去掉「'+esc(longest)+'」再检索'))+'</button>';
+      var li=ws.indexOf(longest);
+      var subset=ws.filter(function(x,i){return i!==li;}).join(" ");
+      if(subset)extra+=' <button class="btn" data-relax="'+esc(subset)+'">'+(isEn()?('Retry without "'+esc(longest)+'"'):('去掉「'+esc(longest)+'」再检索'))+'</button>';
     }
     extra+=' <a class="btn" href="https://archive.org/search?query='+encodeURIComponent(S.q||"")+'" target="_blank" rel="noopener">'+(isEn()?"Search on archive.org":"在 archive.org 网页检索")+'</a>';
     state(isEn()?"No matches":"无匹配结果",(isEn()?"Try a shorter keyword, switch to OCR text only, or relax year/type filters.":"尝试缩短关键词、切换到「仅全文」，或在筛选中放宽年份与类型。")+extra);
@@ -1643,7 +1649,7 @@ function renderSites(d,q){
     +'<span>'+(d.elapsedMs||0)+' ms</span><span style="color:var(--faint)">按归档条目数排序</span></div></div>'
     +'<table class="grid"><thead><tr><th>站点</th><th style="text-align:right">条目</th><th>示例标题</th><th style="text-align:right">操作</th></tr></thead><tbody>'+rows+'</tbody></table>';
   $("wbView").style.display="";
-  S.sites=list;
+  S.sites=list;S.sitesQ=q;
   var meta=$("wbView").querySelector(".wbmeta");
   if(meta&&!meta.querySelector("[data-sites-csv]"))meta.insertAdjacentHTML("beforeend",'<span style="margin-left:auto"><button class="btn btn-quiet" data-sites-csv="1">'+(isEn()?"Export CSV":"导出 CSV")+'</button></span>');
   Array.prototype.forEach.call($("wbView").querySelectorAll("[data-host]"),function(b){

@@ -1317,7 +1317,7 @@ namespace ShiDang
                     if (en.IndexOf('<') >= 0) return null;
                     if (en.IndexOf("MYMEMORY WARNING", StringComparison.OrdinalIgnoreCase) >= 0) return null;
                     if (string.Equals(en, zh, StringComparison.OrdinalIgnoreCase)) return null;
-                    if (_trCache.Count < 500) _trCache[zh] = en;
+                    lock (_trCache) { if (_trCache.Count < 500) _trCache[zh] = en; }
                     return en;
                 }
             }
@@ -1329,7 +1329,7 @@ namespace ShiDang
         bool TryCache(string zh, out string en)
         {
             en = null;
-            try { return _trCache.TryGetValue(zh, out en) && !string.IsNullOrEmpty(en); }
+            try { lock (_trCache) { return _trCache.TryGetValue(zh, out en) && !string.IsNullOrEmpty(en); } }
             catch { return false; }
         }
 
@@ -1357,7 +1357,7 @@ namespace ShiDang
         {
             static readonly Dictionary<string, string[]> Map = new Dictionary<string, string[]>(StringComparer.Ordinal)
             {
-                {"音乐", new[]{"music"}}, {"歌曲", new[]{"song","songs"}}, {"流行歌", new[]{"pop song"}},
+                {"音乐", new[]{"music"}}, {"音乐剧", new[]{"musical"}}, {"歌曲", new[]{"song","songs"}}, {"流行歌", new[]{"pop song"}},
                 {"粤语", new[]{"cantonese"}}, {"国语", new[]{"mandarin"}}, {"闽南", new[]{"hokkien"}},
                 {"流行音乐", new[]{"pop music"}}, {"摇滚", new[]{"rock"}},
                 {"民谣", new[]{"folk"}}, {"古典", new[]{"classical"}}, {"爵士", new[]{"jazz"}},
@@ -1404,12 +1404,21 @@ namespace ShiDang
                 foreach (var kv in Map)
                     if (q.IndexOf(kv.Key, StringComparison.Ordinal) >= 0) hits.Add(kv);
                 if (hits.Count == 0) return res;
-                hits.Sort((a, b) => b.Key.Length.CompareTo(a.Key.Length));
-                // 只取最长命中：短词（如“粤语”）不抢长词（“粤语流行”），避免宽词泛滥
-                foreach (var alt in hits[0].Value)
+                // 最长优先；等长按字典序稳定排序，避免并列时结果随机
+                hits.Sort((a, b) =>
                 {
-                    if (!res.Contains(alt, StringComparer.OrdinalIgnoreCase)) res.Add(alt);
-                    if (res.Count >= 3) break;
+                    var c = b.Key.Length.CompareTo(a.Key.Length);
+                    return c != 0 ? c : StringComparer.Ordinal.Compare(a.Key, b.Key);
+                });
+                var top = hits[0].Key.Length;
+                // 等长命中合并取值（如“粤语电影”同时命中“粤语”与“电影”）
+                foreach (var h in hits.Where(x => x.Key.Length == top))
+                {
+                    foreach (var alt in h.Value)
+                    {
+                        if (!res.Contains(alt, StringComparer.OrdinalIgnoreCase)) res.Add(alt);
+                        if (res.Count >= 3) return res;
+                    }
                 }
                 return res;
             }
@@ -1447,12 +1456,11 @@ namespace ShiDang
         // 主题找站：web 类三页 + 兜底五页 + 归档时间倒序 + 排除平台站的长尾，全部并发
         public async Task<List<SiteHit>> FindSitesAsync(string q, int want, CancellationToken ct)
         {
-            // 允许 "music OR songs" 这种多项检索
-            var terms = q.Split(new[] { " OR " }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(LuceneSafe).Where(t => t.Length > 0)
-                .Distinct(StringComparer.OrdinalIgnoreCase).Take(4).ToList();
+            // 允许 "music OR songs" 这种多项检索；富空格词（如 cantonese pop）加引号转短语
+            var terms = SiteTerms(q);
             if (terms.Count == 0) return new List<SiteHit>();
-            var kw = terms.Count == 1 ? terms[0] : "(" + string.Join(" OR ", terms) + ")";
+            var quoted = terms.Select(t => t.IndexOf(' ') >= 0 ? "\"" + t + "\"" : t).ToList();
+            var kw = quoted.Count == 1 ? quoted[0] : "(" + string.Join(" OR ", quoted) + ")";
             var map = new Dictionary<string, SiteHit>(StringComparer.OrdinalIgnoreCase);
             var gate = new object();
             var tasks = new List<Task>();
@@ -1465,16 +1473,40 @@ namespace ShiDang
             tasks.Add(CollectSitesAsync("(" + kw + ") AND originalurl:*" + HeavyExclusions(), 1000, 1, "publicdate desc", map, gate, ct));
             // 整体封顶：慢页不等，用已聚合的结果
             var all = Task.WhenAll(tasks);
-            try { await Task.WhenAny(all, Task.Delay(SitesOverallBudgetMs, ct)).ConfigureAwait(false); }
-            catch { }
-            // 全部失败（如 archive.org 不可达）时明确报错，不伪装成“没有站点”
-            if (map.Count == 0 && tasks.Any(t => t.IsFaulted || t.IsCanceled))
+            using (var budget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                try { await Task.WhenAny(all, Task.Delay(SitesOverallBudgetMs, budget.Token)).ConfigureAwait(false); }
+                catch { }
+                budget.Cancel();
+            }
+            var bad = tasks.FirstOrDefault(t => t.IsFaulted);
+            if (bad != null) Log.Warn("找站子查询失败：" + bad.Exception.GetBaseException().Message);
+            List<SiteHit> snap;
+            lock (gate) { snap = map.Values.ToList(); }
+            // 全部失败/超时且无数据时明确报错，不伪装成“没有站点”
+            if (snap.Count == 0 && (bad != null || tasks.Any(t => !t.IsCompleted)))
                 throw new HttpRequestException("档案馆检索失败");
-            return map.Values
+            return snap
                 .OrderByDescending(x => (x.Platform ? PlatformWeight : 1.0) * Math.Min(x.Count, 10))
                 .ThenBy(x => x.Platform ? 1 : 0)
                 .ThenBy(x => x.Host, StringComparer.Ordinal)
                 .Take(want).ToList();
+        }
+
+        internal static List<string> SiteTerms(string q)
+        {
+            return (q ?? "").Split(new[] { " OR " }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(LuceneSafe)
+                .Where(t => t.Length > 0 && !IsReservedTerm(t))
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(4).ToList();
+        }
+
+        static bool IsReservedTerm(string t)
+        {
+            return t.Equals("AND", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("OR", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("NOT", StringComparison.OrdinalIgnoreCase)
+                || t.Equals("TO", StringComparison.OrdinalIgnoreCase);
         }
 
         const double PlatformWeight = 0.2;
@@ -1944,8 +1976,8 @@ namespace ShiDang
     // OpenAI 兼容地址拼接：支持 .../v1、.../api/v3 这类版本根，以及直接粘完整的 /chat/completions
     internal static class AiUrl
     {
-        static readonly Regex VerEnd = new Regex(@"/v\d+(?:\.\d+)?$", RegexOptions.IgnoreCase);
-        static readonly Regex VerPath = new Regex(@"/v\d+(?:\.\d+)?/", RegexOptions.IgnoreCase);
+        static readonly Regex VerEnd = new Regex(@"/v\d+(?:\.\d+)?[a-z]*$", RegexOptions.IgnoreCase);
+        static readonly Regex VerPath = new Regex(@"/v\d+(?:\.\d+)?[a-z]*/", RegexOptions.IgnoreCase);
 
         public static string Join(string baseUrl, string suffix)
         {
@@ -2009,8 +2041,6 @@ namespace ShiDang
             var payload = new Dictionary<string, object>
             {
                 {"model", _model},
-                {"temperature", 0},
-                {"max_tokens", 48},
                 {"messages", new object[]
                     {
                         new Dictionary<string, object> {{"role", "system"}, {"content",
@@ -2020,6 +2050,16 @@ namespace ShiDang
                     }
                 }
             };
+            if (_reasoning)
+            {
+                // 推理型模型常拒绝 temperature，且用 max_completion_tokens
+                payload["max_completion_tokens"] = 128;
+            }
+            else
+            {
+                payload["temperature"] = 0;
+                payload["max_tokens"] = 48;
+            }
             try
             {
                 using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -3051,7 +3091,7 @@ namespace ShiDang
                     temperature = _cfg.Ai.Temperature,
                     reasoning = _cfg.Ai.Reasoning,
                     effort = _cfg.Ai.Effort,
-                    hasKey = _cfg.Ai.KeyCipher.Length > 0,
+                    hasKey = _cfg.Ai.KeyCipher.Length > 0 && KeyStore.Unprotect(_cfg.Ai.KeyCipher).Length > 0,
                     aiReady = ai.Ready,
                     defaultChannel = _cfg.DefaultChannel,
                     pageSize = _cfg.PageSize,
@@ -3111,8 +3151,8 @@ namespace ShiDang
             {
                 var d = Json.Obj(Body(ctx));
                 var baseUrl = Json.S(d, "aiBase").Trim();
-                var model = Json.S(d, "aiModel");
-                var key = Json.S(d, "aiKey");
+                var model = Json.S(d, "aiModel").Trim();
+                var key = Json.S(d, "aiKey").Trim();
                 if (string.IsNullOrEmpty(baseUrl)) baseUrl = _cfg.Ai.BaseUrl;
                 if (string.IsNullOrEmpty(key) && SameAiBase(baseUrl, _cfg.Ai.BaseUrl)) key = KeyStore.Unprotect(_cfg.Ai.KeyCipher);
 
@@ -3435,7 +3475,7 @@ namespace ShiDang
             }
         }
 
-        const int TranslateBudgetMs = 6000;
+        const int TranslateBudgetMs = 2500;
 
         // 在线翻译结果 → 英文检索词（丢掉含中文的片段）
         static List<string> enTerms(string en)
@@ -3458,6 +3498,8 @@ namespace ShiDang
         {
             var q = QS(ctx, "q").Trim();
             if (q.Length == 0) { SendJson(ctx, new { error = "empty_query" }, 400); return; }
+            // “AND / ???” 这类无实际词的查询直接 400，不往归档里发无效 Lucene
+            if (IaClient.SiteTerms(q).Count == 0) { SendJson(ctx, new { error = "empty_query" }, 400); return; }
             var t0 = Environment.TickCount;
             try
             {
@@ -3465,18 +3507,22 @@ namespace ShiDang
                 var hasCjk = false;
                 foreach (var ch in q) { if (ch >= '\u4e00' && ch <= '\u9fff') { hasCjk = true; break; } }
 
-                // 中文检索先开跑；英文扩展三路并行：离线词典（立即可用）→ MyMemory → 已配置的 AI 接口
+                // 先发翻译请求（抢共享信号量先机），再并行中文与词典查询
+                Task<string> trTask = hasCjk ? _ia.TranslateAsync(q, CancellationToken.None) : null;
                 var zhTask = _ia.FindSitesAsync(q, 60, CancellationToken.None);
                 var lexTerms = hasCjk ? IaClient.ZhEnLexicon.Terms(q) : new List<string>();
                 var enTasks = new List<Task<List<SiteHit>>>();
                 if (lexTerms.Count > 0)
                     enTasks.Add(_ia.FindSitesAsync(string.Join(" OR ", lexTerms), 60, CancellationToken.None));
 
-                if (hasCjk)
+                if (trTask != null)
                 {
-                    var trTask = _ia.TranslateAsync(q, CancellationToken.None);
-                    var done = await Task.WhenAny(trTask, Task.Delay(TranslateBudgetMs)).ConfigureAwait(false);
-                    if (done == trTask) { try { en = await trTask.ConfigureAwait(false); } catch { en = null; } }
+                    using (var gate = new CancellationTokenSource())
+                    {
+                        var done = await Task.WhenAny(trTask, Task.Delay(TranslateBudgetMs, gate.Token)).ConfigureAwait(false);
+                        gate.Cancel();
+                        if (done == trTask) { try { en = await trTask.ConfigureAwait(false); } catch { en = null; } }
+                    }
                     if (string.IsNullOrEmpty(en))
                     {
                         AiClient ai = null;
