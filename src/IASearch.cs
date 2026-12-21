@@ -3131,11 +3131,11 @@ namespace ShiDang
                 _store.Save();
 
                 var ai = BuildAi();
-                var hasKey = _cfg.Ai.KeyCipher.Length > 0;
+                var hasKey = _cfg.Ai.KeyCipher.Length > 0 && KeyStore.Unprotect(_cfg.Ai.KeyCipher).Length > 0;
                 var missing = new List<string>();
                 if (string.IsNullOrWhiteSpace(_cfg.Ai.BaseUrl)) missing.Add("接口地址为空");
                 if (string.IsNullOrWhiteSpace(_cfg.Ai.Model)) missing.Add("模型名为空");
-                if (!hasKey) missing.Add("API 密钥为空");
+                if (!hasKey) missing.Add(_cfg.Ai.KeyCipher.Length > 0 ? "API 密钥无法解密，请重新填写" : "API 密钥为空");
                 SendJson(ctx, new { ok = true, aiReady = ai.Ready, hasKey, message = string.Join("；", missing), pageSize = _cfg.PageSize });
             }
             catch (Exception ex)
