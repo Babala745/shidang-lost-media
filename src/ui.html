@@ -1293,6 +1293,19 @@ function showTable(on){
   if(on&&wv)wv.style.display="none";
   $("pager").style.display=on?"":"none";
 }
+function exportSitesCsv(){
+  var list=S.sites||[];
+  if(!list.length){toast(isEn()?"Nothing to export":"没有可导出的站点");return;}
+  var rows=[["host","items","source","platform","mediatype","sample"]];
+  list.forEach(function(s){rows.push([s.host,s.count,s.via||"",s.platform?"1":"",s.mediatype||"",s.sample||""]);});
+  download("shidang-sites-"+(S.q||"query").replace(/[^\w\u4e00-\u9fff.-]+/g,"_")+".csv",csvText(rows),"text/csv");
+}
+document.addEventListener("click",function(e){
+  var r=e.target.closest("[data-relax]");
+  if(r){var v=r.getAttribute("data-relax");if(v){$("q").value=v;MODEQ[S.mode]=v;run();}return;}
+  if(e.target.closest("[data-goto-archive]")){setMode("archive");run();return;}
+  if(e.target.closest("[data-sites-csv]")){exportSitesCsv();return;}
+});
 function state(title,body){
   showTable(false);
   if($("wbView"))$("wbView").style.display="none";
@@ -1357,7 +1370,15 @@ function renderArchive(d){
   })();
 
   if(!S.items.length){
-    state("无匹配结果","尝试缩短关键词、切换到「仅全文」，或在筛选中放宽年份与类型。");
+    var ws=(S.q||"").trim().split(/\s+/).filter(Boolean);
+    var extra="";
+    if(ws.length>1){
+      var longest=ws.slice().sort(function(a,b){return b.length-a.length;})[0];
+      var subset=ws.filter(function(x){return x!==longest;}).join(" ");
+      extra+=' <button class="btn" data-relax="'+esc(subset)+'">'+(isEn()?('Retry without "'+esc(longest)+'"'):('去掉「'+esc(longest)+'」再检索'))+'</button>';
+    }
+    extra+=' <a class="btn" href="https://archive.org/search?query='+encodeURIComponent(S.q||"")+'" target="_blank" rel="noopener">'+(isEn()?"Search on archive.org":"在 archive.org 网页检索")+'</a>';
+    state(isEn()?"No matches":"无匹配结果",(isEn()?"Try a shorter keyword, switch to OCR text only, or relax year/type filters.":"尝试缩短关键词、切换到「仅全文」，或在筛选中放宽年份与类型。")+extra);
     $("pager").style.display="none";return;
   }
   setHead([{t:"条目",cls:"c-main"},{t:"类型",cls:"c-type"},{t:"语言",cls:"c-lang"},{t:"热度",cls:"c-num"},{t:"",cls:"c-act"}]);
@@ -1604,8 +1625,8 @@ function renderSites(d,q){
     if($("wbView"))$("wbView").style.display="none";
     if($("state")){ $("state").style.display="";
       $("state").innerHTML=isEn()
-        ? '<h3>No sites found</h3><p>"'+esc(q)+'" matched no sites in archived item metadata. Try a more common keyword, or switch to the Archive tab for full-text search.</p>'
-        : '<h3>没有找到站点</h3><p>「'+esc(q)+'」在已归档条目的元数据里没有匹配到站点。试试更常见的关键词，或切到「档案」页用全文检索。</p>'; }
+        ? '<h3>No sites found</h3><p>"'+esc(q)+'" matched no sites in archived item metadata. Try a more common keyword, or switch to the Archive tab for full-text search.</p><p><button class="btn" data-goto-archive="1">Search full text on Archive tab</button></p>'
+        : '<h3>没有找到站点</h3><p>「'+esc(q)+'」在已归档条目的元数据里没有匹配到站点。试试更常见的关键词，或切到「档案」页用全文检索。</p><p><button class="btn" data-goto-archive="1">到档案页全文检索</button></p>'; }
     setStatus('<span class="dot off"></span>'+(isEn()?'0 sites':'0 个站点'));
     return;
   }
@@ -1622,6 +1643,9 @@ function renderSites(d,q){
     +'<span>'+(d.elapsedMs||0)+' ms</span><span style="color:var(--faint)">按归档条目数排序</span></div></div>'
     +'<table class="grid"><thead><tr><th>站点</th><th style="text-align:right">条目</th><th>示例标题</th><th style="text-align:right">操作</th></tr></thead><tbody>'+rows+'</tbody></table>';
   $("wbView").style.display="";
+  S.sites=list;
+  var meta=$("wbView").querySelector(".wbmeta");
+  if(meta&&!meta.querySelector("[data-sites-csv]"))meta.insertAdjacentHTML("beforeend",'<span style="margin-left:auto"><button class="btn btn-quiet" data-sites-csv="1">'+(isEn()?"Export CSV":"导出 CSV")+'</button></span>');
   Array.prototype.forEach.call($("wbView").querySelectorAll("[data-host]"),function(b){
     b.onclick=function(){
       var h=b.getAttribute("data-host");
