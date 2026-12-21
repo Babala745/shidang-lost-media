@@ -1456,11 +1456,11 @@ namespace ShiDang
         // 主题找站：web 类三页 + 兜底五页 + 归档时间倒序 + 排除平台站的长尾，全部并发
         public async Task<List<SiteHit>> FindSitesAsync(string q, int want, CancellationToken ct)
         {
-            // 允许 "music OR songs" 这种多项检索；富空格词（如 cantonese pop）加引号转短语
+            // 允许 "music OR songs" 这种多项检索
             var terms = SiteTerms(q);
             if (terms.Count == 0) return new List<SiteHit>();
-            var quoted = terms.Select(t => t.IndexOf(' ') >= 0 ? "\"" + t + "\"" : t).ToList();
-            var kw = quoted.Count == 1 ? quoted[0] : "(" + string.Join(" OR ", quoted) + ")";
+            // 不加引号：实测 archive 对短语引号过严，"lost media" 会变成 0 条
+            var kw = terms.Count == 1 ? terms[0] : "(" + string.Join(" OR ", terms) + ")";
             var map = new Dictionary<string, SiteHit>(StringComparer.OrdinalIgnoreCase);
             var gate = new object();
             var tasks = new List<Task>();
