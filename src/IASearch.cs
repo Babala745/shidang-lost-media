@@ -911,6 +911,7 @@ namespace ShiDang
         const string Base = "https://archive.org/services/search/beta/page_production/";
         readonly HttpClient _http;
         readonly SemaphoreSlim _gate = new SemaphoreSlim(5);
+        readonly SemaphoreSlim _siteGate = new SemaphoreSlim(3);   // 找站 11 路并发单独一路，不和检索抢那 5 个槽
         readonly string _ua;
 
         public IaClient(string userAgent)
@@ -1101,9 +1102,10 @@ namespace ShiDang
             return sb.ToString();
         }
 
-        async Task<string> GetAsync(string url, CancellationToken ct)
+        async Task<string> GetAsync(string url, CancellationToken ct, SemaphoreSlim gate = null)
         {
-            await _gate.WaitAsync(ct).ConfigureAwait(false);
+            var g = gate ?? _gate;
+            await g.WaitAsync(ct).ConfigureAwait(false);
             try
             {
                 using (var req = new HttpRequestMessage(HttpMethod.Get, url))
@@ -1115,7 +1117,7 @@ namespace ShiDang
                     return body;
                 }
             }
-            finally { _gate.Release(); }
+            finally { g.Release(); }
         }
 
         static SearchResponse Parse(string text, string backend)
@@ -1548,7 +1550,7 @@ namespace ShiDang
             using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
                 cts.CancelAfter(SiteQueryTimeoutMs);
-                text = await GetAsync(url.ToString(), cts.Token).ConfigureAwait(false);
+                text = await GetAsync(url.ToString(), cts.Token, _siteGate).ConfigureAwait(false);
             }
             var resp = Json.D(Json.Obj(text), "response");
             var docs = Json.A(resp, "docs");
