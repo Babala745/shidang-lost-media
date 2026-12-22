@@ -69,7 +69,7 @@ build.ps1         一键构建脚本
 
 - API Key 使用 Windows DPAPI（CurrentUser）加密存储，不进日志、不明文落盘
 - 本地 API 有同源/跨站校验与写接口令牌校验；更新安装仅允许 HTTPS + sha256 校验 + 主机白名单
-- 不采集任何数据；所有请求直连 archive.org / web.archive.org / 用户配置的 AI 接口
+- 不采集任何数据；检索请求直连 archive.org / web.archive.org。主题找站默认会把中文关键词发给 MyMemory 做英译（失败时才用你配置的 AI），可在设置里关闭在线翻译，关闭后只用本地词典
 
 ## 许可
 

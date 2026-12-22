@@ -163,6 +163,7 @@ namespace ShiDang
         public string DefaultChannel { get; set; }
         public string UserAgent { get; set; }
         public string UpdateManifest { get; set; }
+        public bool OnlineTranslate { get; set; }
         public AiConfig Ai { get; set; }
 
         public AppConfig()
@@ -173,6 +174,7 @@ namespace ShiDang
             DefaultChannel = "smart";
             UserAgent = "ShiDang/1.0 (Windows; local desktop client)";
             UpdateManifest = "https://raw.githubusercontent.com/Babala745/shidang-lost-media/main/update/latest.json";
+            OnlineTranslate = true;   // 主题找站会把关键词发给 MyMemory / 已配置 AI，可在设置里关闭
             Ai = new AiConfig();
         }
     }
@@ -238,6 +240,7 @@ namespace ShiDang
             c.DefaultChannel = Json.S(d, "defaultChannel") is string && Json.S(d, "defaultChannel") != "" ? Json.S(d, "defaultChannel") : c.DefaultChannel;
             c.UserAgent = Json.S(d, "userAgent") != "" ? Json.S(d, "userAgent") : c.UserAgent;
             c.UpdateManifest = Json.S(d, "updateManifest");
+            c.OnlineTranslate = !d.ContainsKey("onlineTranslate") || Json.S(d, "onlineTranslate").ToLowerInvariant() != "false";
             var ai = Json.D(d, "ai");
             if (ai != null)
             {
@@ -267,6 +270,7 @@ namespace ShiDang
                     {"defaultChannel", Value.DefaultChannel},
                     {"userAgent", Value.UserAgent},
                     {"updateManifest", Value.UpdateManifest},
+                    {"onlineTranslate", Value.OnlineTranslate},
                     {"ai", new Dictionary<string, object>
                         {
                             {"baseUrl", Value.Ai.BaseUrl},
@@ -764,6 +768,7 @@ namespace ShiDang
         public string Notice { get; set; }
         public bool Failed { get; set; }
         public List<string> Variants { get; set; }
+        public List<Hit> Extra { get; set; }
         public long ElapsedMs { get; set; }
     }
 
@@ -934,19 +939,27 @@ namespace ShiDang
                 if (f != null && f.FreeOnly)
                 {
                     var only = await QueryBackendAsync(query, "metadata", page, size, sort, f, ct).ConfigureAwait(false);
+                    if (only.Failed) throw new HttpRequestException("档案馆检索失败"); // 先判失败，再覆盖功能提示
                     only.Channel = "catalogue";
                     only.Notice = "已启用“排除受限”，全文通道已跳过；结果排除标记为受限的条目，下载可用性以详情为准";
-                    if (only.Items.Count == 0 && only.Failed)
-                        throw new HttpRequestException(string.IsNullOrEmpty(only.Notice) ? "档案馆检索失败" : only.Notice);
                     return only;
                 }
                 var ftsTask = QueryBackendAsync(query, "fts", page, size, sort, f, ct);
                 var catTask = QueryBackendAsync(query, "metadata", page, size, sort, f, ct);
-                await Task.WhenAll(ftsTask, catTask).ConfigureAwait(false);
-                var a = ftsTask.Result;
-                var b = catTask.Result;
-                if (a.Items.Count == 0 && b.Items.Count == 0 && a.Failed && b.Failed)
-                    throw new HttpRequestException("档案馆检索失败：全文与目录通道都不可用");
+                var both = Task.WhenAll(ftsTask, catTask);
+                _ = both.ContinueWith(t => { var ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                await Task.WhenAny(both, Task.Delay(9000, ct)).ConfigureAwait(false);
+                var a = ftsTask.Status == TaskStatus.RanToCompletion ? ftsTask.Result : null;
+                var b = catTask.Status == TaskStatus.RanToCompletion ? catTask.Result : null;
+                if (a == null && b == null)
+                    throw new HttpRequestException("档案馆检索失败：请求超时或两个通道都不可用");
+                if (a == null || b == null)
+                {
+                    var one = a ?? b;
+                    one.Channel = "smart";
+                    one.Notice = (string.IsNullOrEmpty(one.Notice) ? "" : one.Notice + "；") + "另一个通道超时，已返回可用结果";
+                    return one;
+                }
                 var merged = Merge(a, b);
                 merged.Channel = "smart";
                 merged.Notice = PickNotice(a, b);
@@ -955,6 +968,7 @@ namespace ShiDang
             if (f != null && f.FreeOnly && channel == "fts")
             {
                 var only = await QueryBackendAsync(query, "metadata", page, size, sort, f, ct).ConfigureAwait(false);
+                if (only.Failed) throw new HttpRequestException("档案馆检索失败");
                 only.Channel = "catalogue";
                 only.Notice = "已启用“排除受限”，全文通道已跳过；结果排除标记为受限的条目，下载可用性以详情为准";
                 return only;
@@ -2133,6 +2147,8 @@ namespace ShiDang
 
             var first = await SendAsync(Json.Encode(payload), stream, onToken, ct).ConfigureAwait(false);
             if (first != null) return first;
+            // 401/403/429 再降级重发也只会重复失败，直接返回，避免 4 次无意义请求
+            if (LastStatus == 401 || LastStatus == 403 || LastStatus == 429) return "";
 
             // 逐项降级，避免一失败就变成无上限请求
             if (payload.ContainsKey("reasoning_effort"))
@@ -2165,6 +2181,7 @@ namespace ShiDang
 
         // 最近一次失败的真实原因（HTTP 状态 + 服务端返回）：“测试连接”直接展示这个
         public string LastError { get; private set; } = "";
+        public int LastStatus { get; private set; }
 
         async Task<string> SendAsync(string json, bool stream, Func<string, Task> onToken, CancellationToken ct)
         {
@@ -2177,6 +2194,7 @@ namespace ShiDang
                     if (!resp.IsSuccessStatusCode)
                     {
                         var err = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        LastStatus = (int)resp.StatusCode;
                         LastError = "HTTP " + (int)resp.StatusCode + "：" + Text.Clip((err ?? "").Trim(), 160);
                         Log.Warn("AI 返回 " + (int)resp.StatusCode + "：" + Text.Clip(err, 200));
                         return null;
@@ -2907,6 +2925,9 @@ namespace ShiDang
             int page = Math.Max(1, QI(ctx, "page", 1));
             int size = Math.Max(1, Math.Min(50, QI(ctx, "pageSize", _cfg.PageSize)));
             var filter = ReadFilter(ctx);
+            // 整次搜索封顶 12 秒：不再让 UI 等 30–42 秒
+            var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            var token = budget.Token;
 
             var expand = QS(ctx, "expand") == "1";
             var qForTranslate = q;
@@ -2916,7 +2937,7 @@ namespace ShiDang
             {
                 var vs = Translate.Variants(q);
                 foreach (var v in vs.Take(3))
-                    varTasks.Add(_ia.SearchAsync(v, channel, page, size, sort, filter, CancellationToken.None));
+                    varTasks.Add(_ia.SearchAsync(v, channel, page, size, sort, filter, token));
                 if (varTasks.Count > 0) usedVariants = vs.Take(3).ToList();
             }
 
@@ -2925,13 +2946,13 @@ namespace ShiDang
             string enQuery = null;
             try
             {
-                var zhTask = _ia.SearchAsync(q, channel, page, size, sort, filter, CancellationToken.None);
+                var zhTask = _ia.SearchAsync(q, channel, page, size, sort, filter, token);
 
                 Task<SearchResponse> enTask = null;
                 if (page == 1 && QS(ctx, "multi", "1") != "0" && Translate.HasCjk(q))
                 {
                     enQuery = Translate.Expand(qForTranslate);
-                    if (!string.IsNullOrEmpty(enQuery)) enTask = _ia.SearchAsync(enQuery, channel, 1, size, sort, filter, CancellationToken.None);
+                    if (!string.IsNullOrEmpty(enQuery)) enTask = _ia.SearchAsync(enQuery, channel, 1, size, sort, filter, token);
                 }
 
                 res = await zhTask.ConfigureAwait(false);
@@ -2947,9 +2968,10 @@ namespace ShiDang
                         {
                             var seenV = new HashSet<string>(res.Items.Select(x => x.Id));
                             var extraV = 0;
+                            res.Extra = res.Extra ?? new List<Hit>();
                             foreach (var vr in all.Result)
                                 foreach (var h in vr.Items)
-                                    if (seenV.Add(h.Id)) { h.Via = "var"; res.Items.Add(h); extraV++; }
+                                    if (seenV.Add(h.Id)) { h.Via = "var"; res.Extra.Add(h); extraV++; }
                             if (extraV > 0)
                                 res.Notice = (string.IsNullOrEmpty(res.Notice) ? "" : res.Notice + "；") + "已扩展中文变体（+" + extraV + " 条）";
                         }
@@ -2972,23 +2994,28 @@ namespace ShiDang
                             var enRes = await enTask.ConfigureAwait(false);
                             var seen = new HashSet<string>(res.Items.Select(x => x.Id));
                             var extra = 0;
+                            res.Extra = res.Extra ?? new List<Hit>();
                             foreach (var h in enRes.Items)
                             {
                                 h.Via = "en";
-                                if (seen.Add(h.Id)) { res.Items.Add(h); extra++; }
+                                if (seen.Add(h.Id)) { res.Extra.Add(h); extra++; }
                             }
                             if (extra > 0)
-                            {
-                                res.Total = Math.Max(res.Total, enRes.Total);
-                                res.Notice = "含跨语言结果（" + extra + " 条来自「" + Text.Clip(enQuery, 40) + "」；总数取较大通道）";
-                            }
+                                res.Notice = "含跨语言候选（" + extra + " 条来自「" + Text.Clip(enQuery, 40) + "」，不计入分页）";
                         }
                     }
                     catch (Exception ex) { Log.Warn("跨语言检索失败：" + ex.Message); }
                 }
             }
+            catch (OperationCanceledException)
+            {
+                budget.Dispose();
+                SendJson(ctx, new { error = "search_timeout", message = "检索超时（12 秒），请缩小关键词或稍后重试", items = new object[0], total = 0 }, 504);
+                return;
+            }
             catch (Exception ex)
             {
+                budget.Dispose();
                 Log.Error("检索失败", ex);
                 SendJson(ctx, new { error = "search_failed", message = ex.Message, items = new object[0], total = 0 }, 502);
                 return;
@@ -3011,8 +3038,8 @@ namespace ShiDang
 
             if (page == 1) _profile.AddHistory(q, channel);
             _profile.AddImpression(q, res.Items.Select(x => x.Id), (page - 1) * size);
-
-            SendJson(ctx, Payload(res));
+            budget.Dispose();
+            SendJson(ctx, Payload(res, page));
         }
 
         void MarkFavorites(List<Hit> items)
@@ -3020,12 +3047,12 @@ namespace ShiDang
             foreach (var h in items) h.Favorite = _profile.IsFavorite(h.Id);
         }
 
-        object Payload(SearchResponse res)
+        object Payload(SearchResponse res, int page)
         {
             return new
             {
                 total = res.Total,
-                page = 1,
+                page = page,
                 items = res.Items.Select(h => new
                 {
                     id = h.Id,
@@ -3041,6 +3068,15 @@ namespace ShiDang
                     via = h.Via,
                     favorite = h.Favorite,
                     channel = h.Channel,
+                    url = "https://archive.org/details/" + h.Id,
+                    cover = "https://archive.org/services/img/" + h.Id
+                }).ToList(),
+                extraItems = (res.Extra ?? new List<Hit>()).Select(h => new
+                {
+                    id = h.Id, title = h.Title, creator = h.Creator, year = h.Year,
+                    mediatype = h.Mediatype, language = h.Language, snippet = h.Snippet,
+                    downloads = h.Downloads, favorites = h.Favorites, why = h.Why,
+                    via = h.Via, favorite = h.Favorite, channel = h.Channel,
                     url = "https://archive.org/details/" + h.Id,
                     cover = "https://archive.org/services/img/" + h.Id
                 }).ToList(),
@@ -3122,6 +3158,7 @@ namespace ShiDang
                     pageSize = _cfg.PageSize,
                     version = _version,
                     updateConfigured = !string.IsNullOrEmpty(_cfg.UpdateManifest),
+                    onlineTranslate = _cfg.OnlineTranslate,
                     statTerms = _profile.TermCount,
                     statFavorites = _profile.FavCount,
                     statHistory = _profile.HistCount
@@ -3149,6 +3186,9 @@ namespace ShiDang
 
                 var ch = Json.S(d, "defaultChannel");
                 if (ch == "smart" || ch == "fts" || ch == "catalogue") _cfg.DefaultChannel = ch;
+
+                if (d.ContainsKey("onlineTranslate"))
+                    _cfg.OnlineTranslate = Json.S(d, "onlineTranslate").ToLowerInvariant() != "false";
 
                 int ps = Json.I(d, "pageSize", _cfg.PageSize);
                 _cfg.PageSize = Math.Max(10, Math.Min(50, ps));
@@ -3294,6 +3334,8 @@ namespace ShiDang
                 {
                     try { plan = await ai.PlanAsync(q, cts.Token); }
                     catch (Exception ex) { Log.Warn("规划失败：" + ex.Message); aiNotice = "AI 规划失败，已用原词检索"; }
+                    if (plan != null && plan.Queries.Count == 0 && !string.IsNullOrEmpty(ai.LastError))
+                        aiNotice = "AI 调用失败：" + ai.LastError;
                 }
 
                 if (plan == null)
@@ -3418,7 +3460,9 @@ namespace ShiDang
                             await sse.Send("token", new { t = piece }).ConfigureAwait(false);
                         }, cts.Token).ConfigureAwait(false);
                         if (answerText.Length == 0)
-                            await sse.Send("token", new { t = "AI 模型返回空内容，已保留本地排序结果。" });
+                            await sse.Send("token", new { t = string.IsNullOrEmpty(ai.LastError)
+                                ? "AI 模型返回空内容，已保留本地排序结果。"
+                                : "AI 调用失败：" + ai.LastError + "，已保留本地排序结果。" });
                     }
                     catch (Exception ex)
                     {
@@ -3432,7 +3476,9 @@ namespace ShiDang
                 }
                 else if (top.Count == 0)
                 {
-                    await sse.Send("token", new { t = "没有检索到可用的档案结果，请换关键词或放宽筛选。AI 未对空结果作答。" });
+                    await sse.Send("token", new { t = original == null
+                        ? "档案馆检索失败：网络不可达或超时，请稍后重试。"
+                        : "没有检索到可用的档案结果，请换关键词或放宽筛选。AI 未对空结果作答。" });
                 }
                 else
                 {
@@ -3533,7 +3579,7 @@ namespace ShiDang
                 foreach (var ch in q) { if (ch >= '\u4e00' && ch <= '\u9fff') { hasCjk = true; break; } }
 
                 // 先发翻译请求（抢共享信号量先机），再并行中文与词典查询
-                Task<string> trTask = hasCjk ? _ia.TranslateAsync(q, CancellationToken.None) : null;
+                Task<string> trTask = hasCjk && _cfg.OnlineTranslate ? _ia.TranslateAsync(q, CancellationToken.None) : null;
                 var zhTask = _ia.FindSitesAsync(q, 60, CancellationToken.None);
                 var lexTerms = hasCjk ? IaClient.ZhEnLexicon.Terms(q) : new List<string>();
                 var enTasks = new List<Task<List<SiteHit>>>();
@@ -3548,7 +3594,7 @@ namespace ShiDang
                         gate.Cancel();
                         if (done == trTask) { try { en = await trTask.ConfigureAwait(false); } catch { en = null; } }
                     }
-                    if (string.IsNullOrEmpty(en))
+                    if (string.IsNullOrEmpty(en) && _cfg.OnlineTranslate)
                     {
                         AiClient ai = null;
                         try { ai = BuildAi(); } catch { }

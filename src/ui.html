@@ -682,6 +682,7 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
       <span class="hint" id="aiTestMsg"></span>
     </div>
     <div id="modelPick" class="modelpick" style="display:none"></div>
+    <label class="chk" style="margin-top:6px;display:block"><input type="checkbox" id="onlineTr" checked> 允许在线翻译（主题找站会把关键词发给 MyMemory / 已配置 AI；关掉后只用本地词典）</label>
 
     <div class="sect">界面语言</div>
     <div class="kv"><span>语言</span>
@@ -908,6 +909,8 @@ function renderDetailFull(d){
   }
 }
 function loadDetail(it){
+  // 先把已有字段画出来：URL 直接进详情、相关条目点击都能立刻看到壳
+  if(!D.item||D.item.id!==it.id){renderDetailBasic(it);showDetail();}
   api("/api/item?id="+encodeURIComponent(it.id)).then(function(d){
     if(d.error)throw new Error(d.message||d.error);
     renderDetailFull(d);
@@ -1356,6 +1359,12 @@ function paintRows(){
     });
   }else{
     S.items.forEach(function(it){rows+=rowHtml(it,"","");});
+  }
+  if(S.data.extraItems&&S.data.extraItems.length){
+    rows+='<tr class="exhead"><td colspan="5">'+(isEn()?"Cross-language candidates (not counted in paging)":"跨语言候选（不计入分页）")+'</td></tr>';
+    S.data.extraItems.forEach(function(it){
+      rows+='<tr class="exrow"><td>'+esc(it.title||it.id)+'</td><td>'+esc(TYPE[it.mediatype]||it.mediatype||"")+'</td><td>'+esc(it.language||"")+'</td><td>'+esc(it.year||"")+'</td><td>'+fmt(it.downloads||0)+'</td></tr>';
+    });
   }
   $("tbody").innerHTML=rows;
 }
@@ -1955,7 +1964,9 @@ $("q").addEventListener("keydown",function(e){
   if(e.key==="Enter"){e.preventDefault();run(e.ctrlKey||e.metaKey?"ai":"normal");}
 });
 document.addEventListener("keydown",function(e){
-  if(e.key==="/"&&document.activeElement!==$("q")){e.preventDefault();$("q").focus();}
+  var ae=document.activeElement, tag=ae?String(ae.tagName||"").toLowerCase():"";
+  var typing=tag==="input"||tag==="textarea"||tag==="select"||(ae&&ae.isContentEditable);
+  if(e.key==="/"&&!typing&&document.activeElement!==$("q")){e.preventDefault();$("q").focus();}
   if(e.key==="Escape"){closeDlg();}
 });
 $("channel").onchange=function(){S.channel=this.value;S.page=1;if(S.q)run(S.last==="ai"?"ai":"normal");};
@@ -2077,6 +2088,7 @@ function loadCfg(){
     $("statFav").textContent=c.statFavorites||0;
     $("statHist").textContent=c.statHistory||0;
     S.aiOk=!!c.aiReady;
+    if($("onlineTr"))$("onlineTr").checked=c.onlineTranslate!==false;
     if(c.keyBroken){$("aiTestMsg").textContent=isEn()?"Saved API key cannot be decrypted. Enter it again.":"API 密钥无法解密，请重新填写";$("aiTestMsg").style.color="var(--bad)";}
   }).catch(function(){toast("读取设置失败",true);});
 }
@@ -2088,6 +2100,7 @@ $("saveCfg").onclick=function(){
   var body={aiBase:base,aiModel:model,
     aiKey:key,temperature:parseFloat($("aiTemp").value)||0.2,
     reasoning:$("aiReason").checked,effort:$("aiEffort").value,
+    onlineTranslate:$("onlineTr")?$("onlineTr").checked:true,
     defaultChannel:$("defChannel").value,pageSize:parseInt($("pageSize").value,10)||20};
   api("/api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
     .then(function(r){
