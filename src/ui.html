@@ -1375,7 +1375,7 @@ function renderArchive(d){
   })();
 
   if(!S.items.length){
-    var ws=(S.q||"").trim().split(/\s+/).filter(Boolean);
+    var ws=(S.q||"").trim().split(/\s+/).filter(function(x,i,a){return x&&a.indexOf(x)===i;});
     var extra="";
     if(ws.length>1){
       var longest=ws.slice().sort(function(a,b){return b.length-a.length;})[0];
@@ -1621,6 +1621,7 @@ function runSites(q){
     if(my!==seq)return;S.loading=false;renderSites(d,q);
   }).catch(function(err){
     if(my!==seq||err.name==="AbortError")return;S.loading=false;
+    if(err.message==="empty_query"){renderSites({sites:[],elapsedMs:0},q);return;}
     $("wbView").innerHTML='<div class="errbox"><b>找站失败</b>'+esc(err.message)+'</div>';
     setStatus('<span class="dot off"></span>找站失败');
   });
@@ -2076,6 +2077,7 @@ function loadCfg(){
     $("statFav").textContent=c.statFavorites||0;
     $("statHist").textContent=c.statHistory||0;
     S.aiOk=!!c.aiReady;
+    if(c.keyBroken){$("aiTestMsg").textContent=isEn()?"Saved API key cannot be decrypted. Enter it again.":"API 密钥无法解密，请重新填写";$("aiTestMsg").style.color="var(--bad)";}
   }).catch(function(){toast("读取设置失败",true);});
 }
 $("saveCfg").onclick=function(){

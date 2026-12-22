@@ -1479,12 +1479,23 @@ namespace ShiDang
                 catch { }
                 budget.Cancel();
             }
-            var bad = tasks.FirstOrDefault(t => t.IsFaulted);
-            if (bad != null) Log.Warn("找站子查询失败：" + bad.Exception.GetBaseException().Message);
+            // .NET 4.8 自超时终态是 Canceled，不是 Faulted；两者都必须算失败
+            var bad = tasks.FirstOrDefault(t => t.IsFaulted || t.IsCanceled);
+            if (bad != null)
+                Log.Warn("找站子查询失败：" + (bad.IsFaulted ? bad.Exception.GetBaseException().Message : "timeout/canceled"));
+            if (all.IsFaulted) { var ignored = all.Exception; } // 观察全部异常，避免 UnobservedTaskException
             List<SiteHit> snap;
-            lock (gate) { snap = map.Values.ToList(); }
+            lock (gate)
+            {
+                // 深拷贝：晚到的子查询仍在改原对象的 Count/Sample
+                snap = map.Values.Select(x => new SiteHit
+                {
+                    Host = x.Host, Count = x.Count, Sample = x.Sample,
+                    SampleId = x.SampleId, Mediatype = x.Mediatype, Platform = x.Platform
+                }).ToList();
+            }
             // 全部失败/超时且无数据时明确报错，不伪装成“没有站点”
-            if (snap.Count == 0 && (bad != null || tasks.Any(t => !t.IsCompleted)))
+            if (snap.Count == 0 && (bad != null || tasks.Any(t => t.IsFaulted || t.IsCanceled)))
                 throw new HttpRequestException("档案馆检索失败");
             return snap
                 .OrderByDescending(x => (x.Platform ? PlatformWeight : 1.0) * Math.Min(x.Count, 10))
@@ -1497,8 +1508,17 @@ namespace ShiDang
         {
             return (q ?? "").Split(new[] { " OR " }, StringSplitOptions.RemoveEmptyEntries)
                 .Select(LuceneSafe)
+                .Select(DropOps)
                 .Where(t => t.Length > 0 && !IsReservedTerm(t))
                 .Distinct(StringComparer.OrdinalIgnoreCase).Take(4).ToList();
+        }
+
+        // 收掉词边界上的布尔操作符（裸 AND/OR/NOT/TO 会破坏 Lucene 语法）
+        static string DropOps(string t)
+        {
+            if (string.IsNullOrEmpty(t)) return t;
+            var s = Regex.Replace(t, @"(?<!\S)(?:AND|OR|NOT|TO)(?!\S)", " ", RegexOptions.IgnoreCase);
+            return Regex.Replace(s, @"\s+", " ").Trim();
         }
 
         static bool IsReservedTerm(string t)
@@ -2052,8 +2072,10 @@ namespace ShiDang
             };
             if (_reasoning)
             {
-                // 推理型模型常拒绝 temperature，且用 max_completion_tokens
-                payload["max_completion_tokens"] = 128;
+                // 思考 token 计入 completion，给太小会空回；同时带上当前的推理强度
+                payload["max_completion_tokens"] = 512;
+                if (!string.IsNullOrEmpty(_effort) && !string.Equals(_effort, "off", StringComparison.OrdinalIgnoreCase))
+                    payload["reasoning_effort"] = _effort;
             }
             else
             {
@@ -3092,6 +3114,7 @@ namespace ShiDang
                     reasoning = _cfg.Ai.Reasoning,
                     effort = _cfg.Ai.Effort,
                     hasKey = _cfg.Ai.KeyCipher.Length > 0 && KeyStore.Unprotect(_cfg.Ai.KeyCipher).Length > 0,
+                    keyBroken = _cfg.Ai.KeyCipher.Length > 0 && KeyStore.Unprotect(_cfg.Ai.KeyCipher).Length == 0,
                     aiReady = ai.Ready,
                     defaultChannel = _cfg.DefaultChannel,
                     pageSize = _cfg.PageSize,
