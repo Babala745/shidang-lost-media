@@ -7,7 +7,7 @@ $tmp  = Join-Path $root 'tmp'
 New-Item -ItemType Directory -Force -Path $dist, $tmp | Out-Null
 
 $fw  = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319'
-$sdk = Get-ChildItem 'C:\Program Files\dotnet\sdk' -Directory | Sort-Object Name -Descending | Select-Object -First 1
+$sdk = Get-ChildItem 'C:\Program Files\dotnet\sdk' -Directory | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
 $csc = Join-Path $sdk.FullName 'Roslyn\bincore\csc.dll'
 if (-not (Test-Path $csc)) { throw "Roslyn compiler not found: $csc" }
 

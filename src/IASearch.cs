@@ -18,8 +18,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
-[assembly: AssemblyVersion("1.1.7.0")]
-[assembly: AssemblyFileVersion("1.1.7.0")]
+[assembly: AssemblyVersion("1.1.8.0")]
+[assembly: AssemblyFileVersion("1.1.8.0")]
 [assembly: AssemblyTitle("拾档")]
 [assembly: AssemblyProduct("ShiDang")]
 [assembly: AssemblyDescription("Internet Archive 中文检索")]
@@ -530,28 +530,34 @@ namespace ShiDang
 
         public double Cosine(IEnumerable<string> docTerms)
         {
-            if (Terms.Count == 0) return 0;
-            double dot = 0, dn = 0;
-            var seen = new HashSet<string>();
-            foreach (var t in docTerms)
+            lock (_gate)
             {
-                if (!seen.Add(t)) continue;
-                double w;
-                if (Terms.TryGetValue(t, out w)) dot += w;
-                dn += 1;
+                if (Terms.Count == 0) return 0;
+                double dot = 0, dn = 0;
+                var seen = new HashSet<string>();
+                foreach (var t in docTerms)
+                {
+                    if (!seen.Add(t)) continue;
+                    double w;
+                    if (Terms.TryGetValue(t, out w)) dot += w;
+                    dn += 1;
+                }
+                if (dot <= 0 || dn <= 0) return 0;
+                double pn = Math.Sqrt(Terms.Values.Sum(x => x * x));
+                return dot / (pn * Math.Sqrt(dn));
             }
-            if (dot <= 0 || dn <= 0) return 0;
-            double pn = Math.Sqrt(Terms.Values.Sum(x => x * x));
-            return dot / (pn * Math.Sqrt(dn));
         }
 
         public double Ctr(string query, string id)
         {
             var k = (query ?? "").ToLowerInvariant() + "\u0001" + id;
-            int c, i;
-            Clicks.TryGetValue(k, out c);
-            Impr.TryGetValue(k, out i);
-            return i <= 0 ? 0 : (c + 1.0) / (i + 2.0);
+            lock (_gate)
+            {
+                int c, i;
+                Clicks.TryGetValue(k, out c);
+                Impr.TryGetValue(k, out i);
+                return i <= 0 ? 0 : (c + 1.0) / (i + 2.0);
+            }
         }
 
         public bool IsFavorite(string id) { lock (_gate) return Favorites.ContainsKey(id); }
@@ -983,6 +989,12 @@ namespace ShiDang
             return single;
         }
 
+        internal static string NormalizeChannel(string channel)
+        {
+            if (channel == "fts" || channel == "catalogue" || channel == "smart") return channel;
+            return "smart";
+        }
+
         static string PickNotice(SearchResponse a, SearchResponse b)
         {
             if (a != null && a.Notice != null) return a.Notice;
@@ -1280,7 +1292,7 @@ namespace ShiDang
             return sr;
         }
 
-        // 平台站（视频/社交/博客托管）：不是“主题站点”，会淹没结果
+        // 平台站（视频/社交/博客托管/现代聚合站）：不是“主题站点”，会淹没结果
         static readonly HashSet<string> PlatformHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "bilibili.com", "youtube.com", "youtu.be", "twitter.com", "x.com", "facebook.com",
@@ -1288,7 +1300,14 @@ namespace ShiDang
             "blogspot.com", "wordpress.com", "tumblr.com", "pinterest.com", "reddit.com",
             "github.com", "gitee.com", "qq.com", "163.com", "sohu.com", "sina.com.cn",
             "baidu.com",
-            "douyin.com", "kuaishou.com", "xiaohongshu.com", "acfun.cn"
+            "douyin.com", "kuaishou.com", "xiaohongshu.com", "acfun.cn",
+            "soundcloud.com", "spotify.com", "last.fm", "discogs.com", "genius.com", "vimeo.com",
+            "twitch.tv", "linkedin.com", "t.me", "telegram.org", "quora.com", "stackoverflow.com",
+            "wikipedia.org", "wikimedia.org", "fandom.com", "wikia.com", "google.com", "apple.com",
+            "amazon.com", "ebay.com", "taobao.com", "jd.com", "nicovideo.jp", "pixiv.net",
+            "kugou.com", "kuwo.cn", "5sing.com",
+            "miraheze.org", "biligame.com", "youku.com", "tudou.com", "iqiyi.com", "letv.com",
+            "dailymotion.com", "flickr.com"
         };
 
         static bool IsPlatform(string h)
@@ -1452,6 +1471,7 @@ namespace ShiDang
                 if (h.StartsWith("www.", StringComparison.Ordinal)) h = h.Substring(4);
                 if (h.Length == 0 || h.IndexOf('.') < 0) return "";
                 if (h == "archive.org" || h.EndsWith(".archive.org", StringComparison.Ordinal)) return "";
+                if (h == "doi.org" || h.EndsWith(".doi.org", StringComparison.Ordinal)) return "";
 
                 return h;
             }
@@ -1507,14 +1527,15 @@ namespace ShiDang
                 snap = map.Values.Select(x => new SiteHit
                 {
                     Host = x.Host, Count = x.Count, Sample = x.Sample,
-                    SampleId = x.SampleId, Mediatype = x.Mediatype, Platform = x.Platform
+                    SampleId = x.SampleId, Mediatype = x.Mediatype, Platform = x.Platform,
+                    OldestYear = x.OldestYear
                 }).ToList();
             }
-            // 全部失败/超时且无数据时明确报错，不伪装成“没有站点”
-            if (snap.Count == 0 && (bad != null || tasks.Any(t => t.IsFaulted || t.IsCanceled)))
+            // 所有子查询都失败/超时才报错；一部分成功（哪怕 0 条）就算真的 0 结果
+            if (snap.Count == 0 && tasks.All(t => t.IsFaulted || t.IsCanceled))
                 throw new HttpRequestException("档案馆检索失败");
             return snap
-                .OrderByDescending(x => (x.Platform ? PlatformWeight : 1.0) * Math.Min(x.Count, 10))
+                .OrderByDescending(SiteRank)
                 .ThenBy(x => x.Platform ? 1 : 0)
                 .ThenBy(x => x.Host, StringComparer.Ordinal)
                 .Take(want).ToList();
@@ -1545,7 +1566,45 @@ namespace ShiDang
                 || t.Equals("TO", StringComparison.OrdinalIgnoreCase);
         }
 
-        const double PlatformWeight = 0.2;
+        // 平台站权重压到很低：个人站/停运站哪怕只命中一条也应该排在现代大站前面
+        const double PlatformWeight = 0.08;
+
+        // 排序分：条目数 × 平台降权 × 停运加权 × 古早加权（仅影响顺序，不是事实断言）
+        internal static double SiteRank(SiteHit x)
+        {
+            double mult = x.Platform ? PlatformWeight : 1.0;
+            if (x.Dead) mult *= 2.0;
+            if (x.OldestYear > 0)
+            {
+                if (x.OldestYear <= 2010) mult *= 1.5;
+                else if (x.OldestYear <= 2015) mult *= 1.25;
+                else if (x.OldestYear >= 2024) mult *= 0.55;
+                else if (x.OldestYear >= 2021) mult *= 0.8;
+            }
+            return Math.Min(x.Count, 10) * mult;
+        }
+
+        static int YearOf(string s)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length < 4) return 0;
+            int y;
+            if (int.TryParse(s.Substring(0, 4), out y) && y >= 1990 && y <= 2100) return y;
+            return 0;
+        }
+
+        // 域名存活探测：解析失败的多半是停运站点；超时不判死，只在确认失败时加权
+        internal static async Task<bool?> HostResolvesAsync(string host)
+        {
+            try
+            {
+                var t = Dns.GetHostAddressesAsync(host);
+                var done = await Task.WhenAny(t, Task.Delay(900)).ConfigureAwait(false);
+                if (done != t) return null;
+                var addrs = await t.ConfigureAwait(false);
+                return addrs != null && addrs.Length > 0;
+            }
+            catch { return false; }
+        }
         const int SiteCountCap = 10;
         const int SiteQueryTimeoutMs = 10000;
         const int SitesOverallBudgetMs = 15000;
@@ -1554,7 +1613,7 @@ namespace ShiDang
         {
             var url = new StringBuilder("https://archive.org/advancedsearch.php?q=");
             url.Append(Uri.EscapeDataString(query));
-            foreach (var fl in new[] { "identifier", "title", "originalurl", "mediatype" })
+            foreach (var fl in new[] { "identifier", "title", "originalurl", "mediatype", "publicdate" })
                 url.Append("&fl%5B%5D=").Append(fl);
             url.Append("&rows=").Append(rows).Append("&page=").Append(page).Append("&output=json");
             if (!string.IsNullOrEmpty(sort))
@@ -1583,7 +1642,8 @@ namespace ShiDang
                     Sample = Text.Clip(Json.S(d, "title"), 90),
                     SampleId = Json.S(d, "identifier"),
                     Mediatype = Json.S(d, "mediatype"),
-                    Platform = IsPlatform(host)
+                    Platform = IsPlatform(host),
+                    OldestYear = YearOf(Json.S(d, "publicdate"))
                 });
             }
             lock (gate)
@@ -1597,6 +1657,7 @@ namespace ShiDang
                         continue;
                     }
                     hit.Count++;
+                    if (s.OldestYear > 0 && (hit.OldestYear == 0 || s.OldestYear < hit.OldestYear)) hit.OldestYear = s.OldestYear;
                     if (string.IsNullOrEmpty(hit.Sample) || hit.Sample == hit.SampleId)
                     {
                         hit.Sample = s.Sample;
@@ -1617,6 +1678,8 @@ namespace ShiDang
         public string Mediatype { get; set; }
         public bool Platform { get; set; }
         public string Via { get; set; }
+        public int OldestYear { get; set; }
+        public bool Dead { get; set; }
     }
 
     // ---------------------------------------------------------------- wayback
@@ -2147,8 +2210,8 @@ namespace ShiDang
 
             var first = await SendAsync(Json.Encode(payload), stream, onToken, ct).ConfigureAwait(false);
             if (first != null) return first;
-            // 401/403/429 再降级重发也只会重复失败，直接返回，避免 4 次无意义请求
-            if (LastStatus == 401 || LastStatus == 403 || LastStatus == 429) return "";
+            // 401/403/429 及非 400 再降级重发也只会重复失败，直接返回，避免 4 次无意义请求
+            if (LastStatus != 400) return "";
 
             // 逐项降级，避免一失败就变成无上限请求
             if (payload.ContainsKey("reasoning_effort"))
@@ -2461,6 +2524,7 @@ namespace ShiDang
             var bytes = Encoding.UTF8.GetBytes(Json.Encode(data));
             ctx.Response.StatusCode = status;
             ctx.Response.ContentType = "application/json; charset=utf-8";
+            ctx.Response.Headers["Cache-Control"] = "no-store";
             ctx.Response.ContentEncoding = Encoding.UTF8;
             ctx.Response.ContentLength64 = bytes.Length;
             ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
@@ -2531,7 +2595,10 @@ namespace ShiDang
                     SendJson(ctx, new { error = "method_not_allowed" }, 405);
                     return false;
                 }
-                if (path == "/api/ai" || path == "/api/search" || path == "/api/item" || path == "/api/related")
+                if (path == "/api/ai" || path == "/api/search" || path == "/api/item" || path == "/api/related"
+                    || path == "/api/sites" || path == "/api/wayback" || path == "/api/wayback/diff" || path == "/api/update/check"
+                    || path == "/api/config" || path == "/api/watch" || path == "/api/cases" || path == "/api/library"
+                    || path == "/api/expand" || path == "/api/meta")
                 {
                     var site = ctx.Request.Headers["Sec-Fetch-Site"];
                     if (!string.IsNullOrEmpty(site) &&
@@ -2920,7 +2987,7 @@ namespace ShiDang
             var q = QS(ctx, "q").Trim();
             if (q.Length == 0) { SendJson(ctx, new { error = "empty_query", items = new object[0], total = 0 }); return; }
 
-            var channel = QS(ctx, "channel", _cfg.DefaultChannel);
+            var channel = IaClient.NormalizeChannel(QS(ctx, "channel", _cfg.DefaultChannel));
             var sort = QS(ctx, "sort");
             int page = Math.Max(1, QI(ctx, "page", 1));
             int size = Math.Max(1, Math.Min(50, QI(ctx, "pageSize", _cfg.PageSize)));
@@ -2974,6 +3041,7 @@ namespace ShiDang
                                     if (seenV.Add(h.Id)) { h.Via = "var"; res.Extra.Add(h); extraV++; }
                             if (extraV > 0)
                                 res.Notice = (string.IsNullOrEmpty(res.Notice) ? "" : res.Notice + "；") + "已扩展中文变体（+" + extraV + " 条）";
+                            if (extraV > 0 && res.Total == 0) res.Total = extraV;
                         }
                     }
                     catch (Exception ex) { Log.Warn("变体检索失败：" + ex.Message); }
@@ -3032,6 +3100,13 @@ namespace ShiDang
             else
             {
                 Ranker.Apply(res.Items, q, _profile, size);
+            }
+            // 一页就是 size 行：智能通道合并了两个通道（最多 2×size），多出来的放进额外候选，不计入分页
+            if (res.Items.Count > size)
+            {
+                res.Extra = res.Extra ?? new List<Hit>();
+                res.Extra.AddRange(res.Items.Skip(size));
+                res.Items = res.Items.Take(size).ToList();
             }
             MarkFavorites(res.Items);
             res.ElapsedMs = sw.ElapsedMilliseconds;
@@ -3183,6 +3258,7 @@ namespace ShiDang
                 if (eff == "low" || eff == "medium" || eff == "high" || eff == "off") _cfg.Ai.Effort = eff;
                 if (!string.IsNullOrEmpty(key)) _cfg.Ai.KeyCipher = KeyStore.Protect(key);
                 if (baseUrl.Length > 0 && model.Length > 0) _cfg.Ai.Enabled = true;
+                else _cfg.Ai.Enabled = false;   // 接口地址/模型名留空 = 关闭 AI
 
                 var ch = Json.S(d, "defaultChannel");
                 if (ch == "smart" || ch == "fts" || ch == "catalogue") _cfg.DefaultChannel = ch;
@@ -3313,7 +3389,7 @@ namespace ShiDang
         async Task HandleAi(HttpListenerContext ctx)
         {
             var q = QS(ctx, "q").Trim();
-            var channel = QS(ctx, "channel", _cfg.DefaultChannel);
+            var channel = IaClient.NormalizeChannel(QS(ctx, "channel", _cfg.DefaultChannel));
             var sort = QS(ctx, "sort");
             int size = Math.Max(1, Math.Min(50, QI(ctx, "pageSize", _cfg.PageSize)));
             var filter = ReadFilter(ctx);
@@ -3629,8 +3705,21 @@ namespace ShiDang
                         else { s.Via = "en"; map[s.Host] = s; }
                     }
                 }
+                // 域名解析探测（最多 60 个候选，整体封顶 1.3 秒）：解析失败的站点大概率已停运
+                try
+                {
+                    var probe = map.Values.OrderByDescending(IaClient.SiteRank).Take(60).ToList();
+                    var lookups = probe.Select(s => IaClient.HostResolvesAsync(s.Host)).ToArray();
+                    await Task.WhenAny(Task.WhenAll(lookups), Task.Delay(1300)).ConfigureAwait(false);
+                    for (var pi = 0; pi < probe.Count; pi++)
+                    {
+                        var t = lookups[pi];
+                        if (t.IsCompleted && !t.IsFaulted && !t.IsCanceled && t.Result == false) probe[pi].Dead = true;
+                    }
+                }
+                catch { }
                 var sites = map.Values
-                    .OrderByDescending(x => (x.Platform ? 0.2 : 1.0) * Math.Min(x.Count, 10))
+                    .OrderByDescending(IaClient.SiteRank)
                     .ThenBy(x => x.Platform ? 1 : 0)
                     .ThenBy(x => x.Host, StringComparer.Ordinal)
                     .Take(60).ToList();
@@ -3649,6 +3738,8 @@ namespace ShiDang
                         sampleId = s.SampleId,
                         mediatype = s.Mediatype,
                         platform = s.Platform,
+                        dead = s.Dead,
+                        oldestYear = s.OldestYear,
                         via = s.Via
                     }).ToList(),
                     elapsedMs = unchecked(Environment.TickCount - t0)
@@ -3713,7 +3804,10 @@ namespace ShiDang
                 }
                 else
                 {
-                    snaps = await _wb.ListAsync(url, from, to, status, mime, collapse, limit, reverse, dedupe, ext).ConfigureAwait(false);
+                    // 普通快照也走带游标的接口：首屏 10 条，下滑用 resumeKey 续取
+                    var pg = await _wb.ListPageAsync(url, from, to, status, mime, collapse, limit, reverse, dedupe, ext, resume).ConfigureAwait(false);
+                    snaps = pg.Items;
+                    resumeKey = pg.ResumeKey;
                 }
                 if (reverse) snaps = snaps.OrderByDescending(s => s.Timestamp).ToList();
                 Snapshot nearest = null;
@@ -3953,7 +4047,12 @@ namespace ShiDang
             try
             {
                 string text;
-                if (_cfg.UpdateManifest.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                if (_cfg.UpdateManifest.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                {
+                    SendJson(ctx, new { configured = true, ok = false, message = "更新清单只允许 https 地址" });
+                    return;
+                }
+                if (_cfg.UpdateManifest.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                 {
                     using (var c = new HttpClient())
                     {
@@ -4011,7 +4110,7 @@ namespace ShiDang
                     "gitee.com", "archive.org", "download.archive.org"
                 };
                 Uri manifestUri;
-                if (_cfg.UpdateManifest.StartsWith("http", StringComparison.OrdinalIgnoreCase) &&
+                if (_cfg.UpdateManifest.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
                     Uri.TryCreate(_cfg.UpdateManifest, UriKind.Absolute, out manifestUri)) hosts.Add(manifestUri.Host);
                 if (!hosts.Contains(target.Host))
                 { SendJson(ctx, new { ok = false, message = "更新地址不在允许的主机列表内" }, 400); return; }

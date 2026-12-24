@@ -175,6 +175,10 @@ table.grid tbody tr.sub .r-title{font-weight:500;font-size:12.5px}
 html[data-theme="dark"] .tag.cross{border-color:#5e4d29;color:#d3b271;background:#2f2918}
 .act{color:var(--muted);font-size:11.5px;margin-left:8px}
 .act:hover{color:var(--accent)}
+.lnk{border:0;background:none;padding:0;margin:0;color:inherit;font:inherit;cursor:pointer;text-align:left}
+.lnk:hover{color:var(--accent);text-decoration:underline}
+a.cellurl{color:var(--ink2);display:block;overflow:hidden;text-overflow:ellipsis}
+a.cellurl:hover{color:var(--accent);text-decoration:underline}
 .starbtn{border:0;background:none;cursor:pointer;color:var(--faint);padding:0 2px;font-size:13px;line-height:1}
 .starbtn[aria-pressed="true"]{color:#b08a35}
 html[data-theme="dark"] .starbtn[aria-pressed="true"]{color:#d6b25e}
@@ -454,8 +458,10 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
 .dialog footer{background:var(--paper2);border-top:1px solid var(--border2)}
 .sect{font-size:11.5px;font-weight:700;color:var(--ink);border-bottom:1px solid var(--border2);letter-spacing:0;margin-top:14px;padding-bottom:3px}
 .scrim{background:rgba(0,0,0,.4)}
-.help{display:inline-block;width:13px;height:13px;border:1px solid var(--border2);background:var(--paper);color:var(--ink2);font:10px/12px var(--mono);text-align:center;cursor:help;margin-left:4px;vertical-align:1px}
+.help{display:inline-block;width:13px;height:13px;border:1px solid var(--border2);background:var(--paper);color:var(--ink2);font:10px/12px var(--mono);text-align:center;cursor:pointer;margin-left:4px;vertical-align:1px}
 .help:hover{background:var(--hl);border-color:var(--border)}
+.tip{position:fixed;z-index:9999;max-width:300px;padding:6px 8px;border-radius:4px;background:var(--ink);color:var(--paper);font:11.5px/1.55 var(--sans);pointer-events:none;opacity:0;transition:opacity .12s;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+.tip.on{opacity:1}
 .modelpick{max-height:150px;overflow:auto;border:1px solid var(--line);margin-top:6px;background:var(--paper)}
 .modelpick button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line3);background:none;padding:3px 6px;font:11.5px var(--mono);color:var(--link);cursor:pointer}
 .modelpick button:hover,.modelpick button.on{background:var(--hl)}
@@ -478,8 +484,8 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
   <span class="logo"></span>
   <div class="brand"><b>拾档</b><span>失传媒体检索工作台</span></div>
   <nav class="tabs" id="modeTabs" role="tablist">
-    <button role="tab" data-mode="archive" aria-selected="true">档案检索</button>
-    <button role="tab" data-mode="wayback" aria-selected="false">网页回溯</button>
+    <button role="tab" data-mode="wayback" aria-selected="true">网页回溯</button>
+    <button role="tab" data-mode="archive" aria-selected="false">档案检索</button>
   </nav>
   <div class="title-right">
     <button class="btn btn-quiet" id="caseBtn" style="height:26px">线索板 <span id="caseCount" style="font:10.5px var(--mono);color:var(--faint)">0</span></button>
@@ -778,7 +784,7 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
 (function(){
 "use strict";
 
-var S={q:"",mode:"archive",channel:"smart",sort:"",page:1,pageSize:20,
+var S={q:"",mode:"wayback",channel:"smart",sort:"",page:1,pageSize:20,
   filters:{mediatype:"",language:"",yearFrom:"",yearTo:"",collection:"",title:"",creator:"",subject:"",exclude:"",free:false},
   total:0,items:[],facets:[],loading:false,aiOk:false,last:"normal",
   wb:{snaps:[],sel:[],nearest:null},shownFacets:{},data:null,openGroups:{}};
@@ -888,7 +894,7 @@ function renderDetailFull(d){
   if(d.restricted)b.push('<span class="bdg warn">仅借阅</span>');
   if(d.dark)b.push('<span class="bdg bad">暗档</span>');
   if(!d.fileCount)b.push('<span class="bdg bad">无文件</span>');
-  if(d.collections&&d.collections.length)b.push('<span class="bdg">'+esc(d.collections.slice(0,3).join(" / "))+'</span>');
+  if(d.collections&&d.collections.length)b.push('<span class="bdg" title="点击按合集筛选">'+d.collections.slice(0,3).map(function(c){return '<button class="lnk" data-dcol="'+esc(c)+'">'+esc(c)+'</button>';}).join(" / ")+'</span>');
   $("dBadges").innerHTML=b.join("")||'<span class="bdg">—</span>';
   var kv=[];
   if(d.date)kv.push(["日期",d.date]);
@@ -899,7 +905,9 @@ function renderDetailFull(d){
   if(d.files&&d.files.length){
     $("dFiles").innerHTML+='<div class="dsec">文件 · 前 '+Math.min(30,d.files.length)+' 个</div><div class="files">'
       +d.files.slice(0,30).map(function(f){
-        return '<div><span class="n" title="'+esc(f.name)+'">'+esc(f.name)+'</span>'
+        var dl="https://archive.org/download/"+encodeURIComponent(d.id)+"/"+String(f.name||"").split("/").map(encodeURIComponent).join("/");
+        var nm=f.priv?'<span class="n" title="'+esc(f.name)+'">'+esc(f.name)+'</span>':'<a class="n" href="'+esc(dl)+'" target="_blank" rel="noopener" title="打开 / 下载此文件">'+esc(f.name)+'</a>';
+        return '<div>'+nm
           +(f.priv?'<span class="p">受限</span>':'')+'<span class="s">'+fmtBytes(f.size)+'</span></div>';
       }).join("")+'</div>';
   }
@@ -933,6 +941,19 @@ document.addEventListener("click",function(e){
   var it=S.items[parseInt(tr.dataset.i,10)];if(!it)return;
   if(e.ctrlKey||e.metaKey){togglePick(it,tr);return;}
   selectRow(tr);
+});
+document.addEventListener("click",function(e){
+  var ex=e.target.closest("#tbody tr[data-ex]");if(!ex)return;
+  if(e.target.closest("a")||e.target.closest("button"))return;
+  var list=(S.data&&S.data.extraItems)||[];
+  var it=list[parseInt(ex.dataset.ex,10)];if(!it)return;
+  showDetail();renderDetailBasic(it);loadDetail(it);
+});
+document.addEventListener("click",function(e){
+  var c=e.target.closest("[data-dcol]");if(!c)return;
+  var v=c.getAttribute("data-dcol");if(!v)return;
+  if(S.mode!=="archive")setMode("archive");
+  S.filters.collection=v;run("normal");
 });
 document.addEventListener("click",function(e){
   var b=e.target.closest("button[data-dstar]");if(!b)return;
@@ -1159,11 +1180,13 @@ function clearPick(){
 }
 $("batchClear").onclick=clearPick;
 $("batchAvail").onclick=function(){
-  var items=pickedItems().slice(0,10),btn=this;
+  var items=pickedItems(),btn=this;
   if(!items.length){toast("先选择条目");return;}
   btn.disabled=true;btn.textContent="检查中…";
-  var free=0,lock=0,miss=0;
-  Promise.all(items.map(function(it){
+  var free=0,lock=0,miss=0,next=0;
+  function worker(){
+    if(next>=items.length)return Promise.resolve();
+    var it=items[next++];
     return api("/api/item?id="+encodeURIComponent(it.id)).then(function(d){
       var state=(d.downloadable&&!d.dark)?"free":"lock";
       if(state==="free")free++;else lock++;
@@ -1176,8 +1199,10 @@ $("batchAvail").onclick=function(){
           break;
         }
       }
-    }).catch(function(){miss++;});
-  })).then(function(){
+    }).catch(function(){miss++;}).then(worker);
+  }
+  var workers=[];for(var k=0;k<Math.min(3,items.length);k++)workers.push(worker());
+  Promise.all(workers).then(function(){
     btn.disabled=false;btn.textContent="检查可用性";
     toast(isEn()?("Downloadable "+free+" · restricted "+lock+(miss?(" · unknown "+miss):"")):("可下载 "+free+" · 受限 "+lock+(miss?(" · 无法判断 "+miss):"")));
   });
@@ -1361,9 +1386,9 @@ function paintRows(){
     S.items.forEach(function(it){rows+=rowHtml(it,"","");});
   }
   if(S.data.extraItems&&S.data.extraItems.length){
-    rows+='<tr class="exhead"><td colspan="5">'+(isEn()?"Cross-language candidates (not counted in paging)":"跨语言候选（不计入分页）")+'</td></tr>';
-    S.data.extraItems.forEach(function(it){
-      rows+='<tr class="exrow"><td>'+esc(it.title||it.id)+'</td><td>'+esc(TYPE[it.mediatype]||it.mediatype||"")+'</td><td>'+esc(it.language||"")+'</td><td>'+esc(it.year||"")+'</td><td>'+fmt(it.downloads||0)+'</td></tr>';
+    rows+='<tr class="exhead"><td colspan="5">'+(isEn()?"More candidates (not counted in paging)":"更多候选（不计入分页）")+'</td></tr>';
+    S.data.extraItems.forEach(function(it,i){
+      rows+='<tr class="exrow" data-ex="'+i+'" style="cursor:pointer" title="点击查看详情"><td><a href="'+esc(it.url||("https://archive.org/details/"+it.id))+'" target="_blank" rel="noopener">'+esc(it.title||it.id)+'</a></td><td>'+esc(TYPE[it.mediatype]||it.mediatype||"")+'</td><td>'+esc(it.language||"")+'</td><td>'+esc(it.year||"")+'</td><td>'+fmt(it.downloads||0)+'</td></tr>';
     });
   }
   $("tbody").innerHTML=rows;
@@ -1417,9 +1442,9 @@ function renderSuggest(){
     var y=parseInt(it.year,10);if(y>0)years[y]=(years[y]||0)+1;
   });
   var html='<div class="sgt">下一步</div>';
-  if(d.variants&&d.variants.l&&d.variants.l.length>1){
+  if(d.variants&&d.variants.length>1){
     html+='<div class="sgsect"><b>换一种写法</b>';
-    d.variants.l.slice(0,4).forEach(function(v){
+    d.variants.slice(0,4).forEach(function(v){
       if(v!==S.q)html+='<button class="sg" data-sg="q" data-v="'+esc(v)+'">'+esc(v)+'</button>';
     });
     html+='</div>';
@@ -1482,6 +1507,8 @@ function renderPager(){
   var prev=0;
   list.forEach(function(p){if(p-prev>1)out.push('<span class="gap">…</span>');out.push(b(p,String(p),false));prev=p;});
   out.push(b(cur+1,"›",cur>=pages));
+  var realPages=Math.ceil(S.total/S.pageSize);
+  if(realPages>100)out.push('<span class="gap">'+(isEn()?"(first 100 of "+realPages+" pages)":"仅前 100 页（共 "+realPages+" 页）")+'</span>');
   $("pager").innerHTML=out.join("");$("pager").style.display="";
 }
 $("pager").addEventListener("click",function(e){
@@ -1528,7 +1555,7 @@ function run(mode,keepPage){
   try{
   $("aiPane").innerHTML="";
   setStatus('<span class="dot"></span>检索中…');
-  state("检索中","正在查询全文与目录通道…");
+  state("检索中",({smart:"正在查询全文与目录通道…",fts:"正在查询 OCR 全文通道…",catalogue:"正在查询元数据目录…"}[S.channel])||"正在查询全文与目录通道…");
   var t0=Date.now();
   api("/api/search?"+qs(currentParams()),ctrl?{signal:ctrl.signal}:undefined).then(function(d){
     if(my!==seq)return;
@@ -1648,15 +1675,16 @@ function renderSites(d,q){
   }
   var rows="";
   list.forEach(function(s){
-    rows+='<tr><td class="mono">'+esc(s.host)+(s.platform?' <span style="color:var(--faint);font:10.5px var(--mono)">平台</span>':'')+(s.via==='en'?' <span style="color:var(--faint);font:10.5px var(--mono)">译</span>':(s.via==='both'?' <span style="color:var(--faint);font:10.5px var(--mono)">双语</span>':''))+'</td>'
+    var hostTitle=s.dead?'该域名目前无法解析，多半已停运（仅排序参考）':(s.oldestYear<=2012?'该类条目最早归档于 '+s.oldestYear+' 年':'点击查看该域名的 Wayback 快照');
+    rows+='<tr><td class="mono"><button class="lnk" data-host="'+esc(s.host)+'" title="'+esc(hostTitle)+'">'+esc(s.host)+'</button>'+(s.platform?' <span title="现代平台/博客托管，已降权" style="color:var(--faint);font:10.5px var(--mono)">平台</span>':'')+(s.oldestYear&&s.oldestYear<=2012?' <span title="最早归档年份 '+s.oldestYear+'" style="color:var(--faint);font:10.5px var(--mono)">古早 '+s.oldestYear+'</span>':'')+(s.dead?' <span title="该域名目前无法解析，多半已停运（仅排序参考）" style="color:var(--accent);font:10.5px var(--mono)">疑似停运</span>':'')+(s.via==='en'?' <span title="由翻译后的英文词命中" style="color:var(--faint);font:10.5px var(--mono)">译</span>':(s.via==='both'?' <span title="中英文都命中" style="color:var(--faint);font:10.5px var(--mono)">双语</span>':''))+'</td>'
       +'<td class="mono" style="text-align:right;width:70px">'+s.count+'</td>'
-      +'<td style="color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(s.sample||"")+'</td>'
+      +'<td style="color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+(s.sampleId?'<a href="https://archive.org/details/'+encodeURIComponent(s.sampleId)+'" target="_blank" rel="noopener" title="在 archive.org 打开示例条目" style="color:inherit">'+esc(s.sample||s.sampleId)+'</a>':esc(s.sample||""))+'</td>'
       +'<td style="text-align:right;white-space:nowrap;width:200px">'
       +'<button class="act" data-host="'+esc(s.host)+'">查看快照</button> '
       +'<a class="act" href="https://web.archive.org/web/*/'+esc(s.host)+'" target="_blank" rel="noopener">网页存档</a></td></tr>';
   });
   $("wbView").innerHTML='<div class="wbstrip"><div class="wbmeta"><span>主题 <b>'+esc(q)+'</b></span>'+(d.translated?'<span>译作 <b>'+esc(d.translated)+'</b></span>':(d.expanded?'<span>扩展 <b>'+esc(d.expanded)+'</b></span>':''))+'<span>站点 <b>'+list.length+'</b></span>'
-    +'<span>'+(d.elapsedMs||0)+' ms</span><span style="color:var(--faint)">按归档条目数排序</span></div></div>'
+    +'<span>'+(d.elapsedMs||0)+' ms</span><span style="color:var(--faint)">'+(isEn()?'Personal, dormant & older sites first':'优先个人站 / 疑似停运 / 古早')+'</span></div></div>'
     +'<table class="grid"><thead><tr><th>站点</th><th style="text-align:right">条目</th><th>示例标题</th><th style="text-align:right">操作</th></tr></thead><tbody>'+rows+'</tbody></table>';
   $("wbView").style.display="";
   S.sites=list;S.sitesQ=q;
@@ -1684,22 +1712,27 @@ function runWb(more){
   try{
   $("aiPane").innerHTML="";
   setStatus('<span class="dot"></span>'+(more?'加载更多…':'查询 CDX 索引…'));
+  var site=$("wbSite").checked;
   if(!more)state(site?"查询中（按 URL 去重较慢）":"查询中",site?"CDX 去重查询通常需要 30–60 秒，正在读取该站被归档的页面与文件…":"正在读取 Wayback CDX 快照列表…");
   $("notice").innerHTML="";
   var t0=Date.now();
   var wu=S.q;
-  var site=$("wbSite").checked;
   if(site||$("wbPrefix").checked)if(!site)wu=wu.replace(/\/+$/,"")+"/*";
   if(site&&wu.indexOf("*")<0)wu=wu.replace(/\/+$/,"")+"/*";
   var p={url:wu,from:$("wbFrom").value,to:$("wbTo").value,status:$("wbStatus").value,
     mime:$("wbMime").value,collapse:$("wbCollapse").checked?"1":"0",
-    reverse:site?"0":($("wbRev").checked?"1":"0"),limit:site?200:300};
+    reverse:site?"0":($("wbRev").checked?"1":"0"),limit:10};
   if(site)p.dedupe="urlkey";
   if(site){var ext=($("wbExt").value||"").trim().replace(/^\./,"");if(ext)p.ext=ext;}
+  if(!more){S.hasMore=false;}
   if(site){
-    if(!more){S.siteResume="";S.siteLimit=200;S.siteSel={};}
-    else if(S.siteResume){p.resume=S.siteResume;p.limit=200;}
-    else{S.siteLimit=Math.min(1000,(S.siteLimit||200)+200);p.limit=S.siteLimit;}
+    if(!more){S.siteResume="";S.siteLimit=10;S.siteSel={};}
+    else if(S.siteResume){p.resume=S.siteResume;p.limit=10;}
+    else{S.siteLimit=Math.min(1000,(S.siteLimit||10)*2);p.limit=S.siteLimit;}
+  } else {
+    if(!more){S.wbResume="";S.wbLimit=10;}
+    else if(S.wbResume&&p.reverse!=="1"){p.resume=S.wbResume;p.limit=10;}
+    else{S.wbLimit=Math.min(1000,(S.wbLimit||10)*2);p.limit=S.wbLimit;}
   }
   var ck=site?siteCacheKey(p):"";
   if(ck&&!more){var cached=siteCacheRead(ck);if(cached){cached.cached=true;renderWb(cached);S.loading=false;return;}}
@@ -1711,8 +1744,13 @@ function runWb(more){
       var seen={},all=[];
       (S.siteData.snapshots||[]).concat(d.snapshots||[]).forEach(function(s){if(!seen[s.original]){seen[s.original]=1;all.push(s);}});
       d.snapshots=all;d.site=true;d.url=S.siteData.url;d.limit=Math.max((S.siteData.limit||0),(d.limit||0));d.cached=false;
+    }else if(more&&p.resume&&S.wbData){
+      var ks={},allk=[];
+      (S.wbData.snapshots||[]).concat(d.snapshots||[]).forEach(function(s){var k=s.url||s.original;if(!ks[k]){ks[k]=1;allk.push(s);}});
+      d.snapshots=allk;d.url=S.wbData.url;d.limit=S.wbLimit||d.limit;
     }
-    S.siteResume=d.resumeKey||"";
+    S.wbData=d;
+    S.siteResume=d.resumeKey||"";if(!site)S.wbResume=d.resumeKey||"";
     renderWb(d);
   }).catch(function(err){
     if(my!==seq||err.name==="AbortError")return;
@@ -1724,6 +1762,19 @@ function runWb(more){
   }catch(e){S.loading=false;toast("查询启动失败："+e.message,true);}
 }
 
+function wireMore(){
+  S.hasMore=true;
+  if(S.scrollHook)return;
+  S.scrollHook=1;
+  window.addEventListener("scroll",function(){
+    if(!S.hasMore||S.loading)return;
+    var el=document.querySelector("#wbView .moresent");
+    if(!el)return;
+    var r=el.getBoundingClientRect();
+    var h=window.innerHeight||document.documentElement.clientHeight;
+    if(r.top<=h+240)runWb(true);
+  },{passive:true,capture:true});
+}
 function renderWb(d){
   if(d.site){renderSite(d);return;}
   if(d.error){var wv=$("wbView");wv.innerHTML='<div class="errbox"><b>查询失败</b>'+esc(d.message||d.error)+'</div>';wv.style.display="";return;}
@@ -1774,7 +1825,7 @@ function renderWb(d){
       +'<td style="width:62px"><span class="st '+stc(s.status)+'">'+esc(s.status==="-"?"—":(s.status||"?"))+'</span></td>'
       +'<td class="mono" style="width:96px;color:var(--muted)">'+esc(s.mime||"—")+'</td>'
       +'<td class="mono" style="width:70px;text-align:right;color:var(--muted)">'+(s.length?kb(s.length):"—")+'</td>'
-      +'<td class="mono" style="color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(s.original)+'</td>'
+      +'<td class="mono" style="color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a class="cellurl mono" href="'+esc(s.url)+'" target="_blank" rel="noopener" title="打开此快照：'+esc(s.original)+'">'+esc(s.original)+'</a></td>'
       +'<td style="width:118px;text-align:right;white-space:nowrap">'+(same?'<span class="st neutral">未变化</span> ':'')
       +'<a class="act" href="'+esc(s.url)+'" target="_blank" rel="noopener">打开</a>'
       +'<a class="act" href="'+esc(s.raw)+'" target="_blank" rel="noopener">原始</a></td></tr>';
@@ -1787,6 +1838,12 @@ function renderWb(d){
   if($("state"))$("state").style.display="none";
   $("pager").style.display="none";
   setStatus('<span class="dot"></span><b>'+snaps.length+'</b> '+(isEn()?'snapshots':'个快照')+' · '+esc(d.url), d.elapsedMs?d.elapsedMs+" ms":"");
+  var lim=d.limit||10;
+  var hasMore=!!d.resumeKey||(lim<1000&&snaps.length>=lim);
+  if(hasMore){
+    $("wbView").insertAdjacentHTML("beforeend",'<div class="sitefoot wbmore"><span>'+(isEn()?('Showing '+snaps.length+' · scroll for more'):('已显示 '+snaps.length+' 条 · 下滑自动加载更多'))+'</span><button class="btn btn-quiet" data-sitemore="1">'+(isEn()?"Load more":"加载更多")+'</button><div class="moresent" style="height:1px"></div></div>');
+    wireMore();
+  } else S.hasMore=false;
 }
 function siteExt(u){
   var p=String(u||"").split("?")[0].split("#")[0];
@@ -1816,7 +1873,7 @@ function renderSite(d){
       +'<td style="width:58px"><span class="st '+stc(s.status)+'">'+esc(s.status==="-"?"—":(s.status||"?"))+'</span></td>'
       +'<td class="mono" style="width:94px;color:var(--muted)">'+esc(s.mime||"—")+'</td>'
       +'<td class="mono" style="width:68px;text-align:right;color:var(--muted)">'+(s.length?kb(s.length):"—")+'</td>'
-      +'<td class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(s.original)+'</td>'
+      +'<td class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a class="cellurl mono" href="'+esc(s.url)+'" target="_blank" rel="noopener" title="打开此文件快照：'+esc(s.original)+'">'+esc(s.original)+'</a></td>'
       +'<td style="width:168px;text-align:right;white-space:nowrap"><a class="act" href="'+esc(s.url)+'" target="_blank" rel="noopener">快照</a>'
       +(s.raw?'<a class="act" href="'+esc(s.raw)+'" target="_blank" rel="noopener" title="下载归档的原始文件">下载</a>':'')
       +'<button class="act" data-wbtl="'+esc(s.original)+'">时间线</button></td></tr>';
@@ -1830,12 +1887,12 @@ function renderSite(d){
     +(S.siteData&&S.siteData.degraded?'<span style="color:var(--warn)" title="'+esc(S.siteData.note||"")+'">已降级查询</span>':'')
     +'<span style="color:var(--warn)">已显示 '+snaps.length+' 条</span>'
     +'</div></div>';
-  var lim=(S.siteData&&S.siteData.limit)||200;
+  var lim=(S.siteData&&S.siteData.limit)||10;
   var more=!!(S.siteData&&S.siteData.resumeKey)||(lim<1000&&snaps.length>=lim);
-  var moreText=(S.siteData&&S.siteData.resumeKey)?"继续读取下一页 CDX 游标":"再取 200 条会重新扫描一次 CDX";
+  var moreText=(S.siteData&&S.siteData.resumeKey)?"下滑自动续取 CDX 下一页":"再取会扩大本次扫描数量";
   var selCount=Object.keys(S.siteSel||{}).filter(function(k){return S.siteSel[k];}).length;
   var foot='<div class="sitefoot"><button class="btn" data-sitedl="1" '+(selCount?'':'disabled')+'>下载选中 <b id="siteDlCount">'+selCount+'</b></button>'
-    +(more?'<button class="btn btn-quiet" data-sitemore="1">加载更多</button><span>'+moreText+'</span>':'')
+    +(more?'<button class="btn btn-quiet" data-sitemore="1">加载更多</button><span>'+moreText+'</span><div class="moresent" style="height:1px"></div>':'')
     +'<span id="siteDlStatus"></span></div>';
   wv.innerHTML=head+'<div class="sitegroups">'+chips+'</div>'
     +'<table class="grid"><thead><tr><th style="width:24px"></th><th>捕获时间</th><th>状态</th><th>类型</th><th style="text-align:right">大小</th><th>URL</th><th style="text-align:right">操作</th></tr></thead><tbody>'+rows+'</tbody></table>'+foot;
@@ -1844,6 +1901,8 @@ function renderSite(d){
   if($("state"))$("state").style.display="none";
   $("pager").style.display="none";
   setStatus('<span class="dot"></span><b>'+shown.length+'</b> '+(isEn()?'files':'个文件')+' · '+esc((S.siteData&&S.siteData.url)||""), S.siteData&&S.siteData.elapsedMs?S.siteData.elapsedMs+" ms":"");
+  S.hasMore=!!more;
+  if(more)wireMore();
 }
 function downloadSelected(){
   var urls=Object.keys(S.siteSel||{}).filter(function(k){return S.siteSel[k];});
@@ -2079,6 +2138,7 @@ function loadCfg(){
     $("aiKey").value="";$("aiKey").placeholder=c.hasKey?"已保存（留空不修改）":"sk-...";
     S.hasKey=!!c.hasKey;
     $("aiReason").checked=!!c.reasoning;$("aiEffort").value=c.effort||"low";
+    $("aiTemp").value=(c.temperature==null?0.2:c.temperature);
     $("defChannel").value=c.defaultChannel||"smart";
     $("pageSize").value=String(c.pageSize||20);
     $("verText").textContent=c.version||"—";
@@ -2094,11 +2154,11 @@ function loadCfg(){
 }
 $("saveCfg").onclick=function(){
   var base=$("aiBase").value.trim(),model=$("aiModel").value.trim(),key=$("aiKey").value;
-  if(!base){toast("请填写接口地址",true);$("aiBase").focus();return;}
-  if(!model){toast("请填写模型名：可直接手填（如 deepseek-chat），不必先获取列表",true);$("aiModel").focus();return;}
-  if(!key&&!S.hasKey){toast("请填写 API 密钥",true);$("aiKey").focus();return;}
+  if(base&&!model){toast("请填写模型名：可直接手填（如 deepseek-chat），不必先获取列表",true);$("aiModel").focus();return;}
+  if(base&&!key&&!S.hasKey){toast("请填写 API 密钥",true);$("aiKey").focus();return;}
+  var tv=parseFloat($("aiTemp").value);if(isNaN(tv))tv=0.2;
   var body={aiBase:base,aiModel:model,
-    aiKey:key,temperature:parseFloat($("aiTemp").value)||0.2,
+    aiKey:key,temperature:tv,
     reasoning:$("aiReason").checked,effort:$("aiEffort").value,
     onlineTranslate:$("onlineTr")?$("onlineTr").checked:true,
     defaultChannel:$("defChannel").value,pageSize:parseInt($("pageSize").value,10)||20};
@@ -2264,11 +2324,60 @@ document.addEventListener("keydown",function(e){
   else if(e.key==="Enter"&&idx>=0){var a=rows[idx].querySelector(".r-title a");if(a)a.click();}
   else if(e.key==="s"&&idx>=0){var b=rows[idx].querySelector("button[data-star]");if(b)b.click();}
 });
+/* ---------------- 设置里的 ? 提示 ---------------- */
+var _tipEl=null,_tipTimer=0,_tipOwner=null,_tipPinned=false;
+function tipHide(){
+  _tipPinned=false;if(_tipTimer){clearTimeout(_tipTimer);_tipTimer=0;}
+  if(_tipEl)_tipEl.classList.remove("on");
+  _tipOwner=null;
+}
+function tipShow(el){
+  var txt=el.getAttribute("data-tip")||el.getAttribute("title")||"";
+  if(!txt)return;
+  if(!_tipEl){_tipEl=document.createElement("div");_tipEl.className="tip";document.body.appendChild(_tipEl);}
+  _tipEl.textContent=txt;
+  _tipEl.classList.add("on");
+  _tipOwner=el;
+  var r=el.getBoundingClientRect(),tw=_tipEl.offsetWidth,th=_tipEl.offsetHeight,vw=window.innerWidth,vh=window.innerHeight;
+  var x=r.left;if(x+tw>vw-8)x=vw-8-tw;if(x<8)x=8;
+  var y=r.bottom+6;if(y+th>vh-8)y=r.top-th-6;if(y<8)y=8;
+  _tipEl.style.left=x+"px";_tipEl.style.top=y+"px";
+}
+(function(){
+  Array.prototype.forEach.call(document.querySelectorAll(".help[title]"),function(el){
+    var t=el.getAttribute("title");
+    if(t){el.setAttribute("data-tip",t);el.setAttribute("aria-label",t);el.removeAttribute("title");}
+  });
+  function helpOf(e){return e.target&&e.target.closest?e.target.closest(".help"):null;}
+  document.addEventListener("mouseover",function(e){
+    var el=helpOf(e);if(!el||el===_tipOwner)return;
+    if(_tipPinned)tipHide();
+    if(_tipTimer)clearTimeout(_tipTimer);
+    _tipTimer=setTimeout(function(){_tipTimer=0;tipShow(el);},600);
+  });
+  document.addEventListener("mouseout",function(e){
+    var el=helpOf(e);if(!el)return;
+    if(_tipOwner===el&&!_tipPinned)tipHide();
+    else if(!_tipOwner&&_tipTimer){clearTimeout(_tipTimer);_tipTimer=0;}
+  });
+  document.addEventListener("click",function(e){
+    var el=helpOf(e);
+    if(el){
+      e.preventDefault();e.stopPropagation();
+      if(_tipOwner===el&&_tipPinned)tipHide();
+      else{tipHide();tipShow(el);_tipPinned=true;}
+      return;
+    }
+    if(_tipPinned)tipHide();
+  },true);
+  window.addEventListener("scroll",function(){if(_tipPinned)tipHide();},true);
+  window.addEventListener("resize",function(){tipHide();});
+})();
 /* ---------------- boot ---------------- */
 window.addEventListener("error",function(){S.loading=false;});
 window.addEventListener("unhandledrejection",function(){S.loading=false;});
-setMode("archive");
-if(window.innerWidth>=1180)showDetail();else hideDetail();
+setMode(S.mode);
+if(S.mode==="archive"&&window.innerWidth>=1180)showDetail();else hideDetail();
 /* ---------------- i18n (round 1: chrome only) ---------------- */
 var LK="shidang.lang";
 var LANGMODE=(function(){try{return localStorage.getItem(LK)||"auto";}catch(e){return "auto";}})();
@@ -2628,10 +2737,10 @@ function i18nPass(){
     var raw=n.nodeValue,k=raw.trim();if(!k)continue;
     var t=trText(k);if(t!==null&&t!==k)n.nodeValue=raw.replace(k,t);
   }
-  var els=document.querySelectorAll("[placeholder],[title]");
+  var els=document.querySelectorAll("[placeholder],[title],[data-tip]");
   for(var i=0;i<els.length;i++){
     (function(el){
-      ["placeholder","title"].forEach(function(a){
+      ["placeholder","title","data-tip"].forEach(function(a){
         var v=el.getAttribute(a);if(!v)return;
         var t=EN[v.trim()];if(t!==undefined)el.setAttribute(a,t);
       });
