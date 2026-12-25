@@ -63,6 +63,21 @@ if ($NotesFile) {
 }
 if (-not $Notes) { $Notes = "ShiDang $Version" }
 
+# ---- manifest notes: 纯文本、最多 4 行，不带 Markdown 符号（客户端直接显示） ----
+$mn = @()
+foreach ($ln in ($Notes -split "`r?`n")) {
+  $t = $ln.Trim()
+  if (-not $t) { continue }
+  if ($t -match '^#{1,6}\s') { continue }
+  $t = $t -replace '^\s*[-*+]\s+', ''
+  $t = $t -replace '\*\*|__|`', ''
+  $t = $t.Trim()
+  if ($t) { $mn += $t }
+  if ($mn.Count -ge 4) { break }
+}
+if ($mn.Count -eq 0) { $mn = @("ShiDang $Version") }
+$manifestNotes = $mn -join "`n"
+
 # ---- proxy for git ----
 $proxyArgs = @()
 $ie = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
@@ -110,7 +125,7 @@ if (-not $NoPush) {
   # ---- manifest AFTER asset is live ----
   $updDir = Join-Path $root "update"
   New-Item -ItemType Directory -Force -Path $updDir | Out-Null
-  $obj = [ordered]@{ version = $Version; url = $url; notes = $Notes; sha256 = $sha }
+  $obj = [ordered]@{ version = $Version; url = $url; notes = $manifestNotes; sha256 = $sha }
   $json = ($obj | ConvertTo-Json -Depth 4) + "`n"
   [IO.File]::WriteAllText((Join-Path $updDir "latest.json"), $json, (New-Object Text.UTF8Encoding($false)))
   Info "wrote update\latest.json"

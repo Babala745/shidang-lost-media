@@ -460,6 +460,7 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
 .scrim{background:rgba(0,0,0,.4)}
 .help{display:inline-block;width:13px;height:13px;border:1px solid var(--border2);background:var(--paper);color:var(--ink2);font:10px/12px var(--mono);text-align:center;cursor:pointer;margin-left:4px;vertical-align:1px}
 .help:hover{background:var(--hl);border-color:var(--border)}
+#updNote{white-space:pre-line}
 .tip{position:fixed;z-index:9999;max-width:300px;padding:6px 8px;border-radius:4px;background:var(--ink);color:var(--paper);font:11.5px/1.55 var(--sans);pointer-events:none;opacity:0;transition:opacity .12s;box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .tip.on{opacity:1}
 .modelpick{max-height:150px;overflow:auto;border:1px solid var(--line);margin-top:6px;background:var(--paper)}
@@ -2224,13 +2225,22 @@ $("quitApp").onclick=function(){
   setTimeout(function(){document.body.innerHTML='<div class="state"><h3>程序已退出</h3><p>可以关闭此页面。</p></div>';},300);
 };
 var upd=null;
+function updNotes(s){
+  var out=[];
+  String(s||"").replace(/\r/g,"").split("\n").forEach(function(x){
+    var t=x.trim();if(!t||/^#{1,6}\s/.test(t))return;
+    t=t.replace(/^\s*[-*+]\s+/,"").replace(/\*\*|__|`/g,"").trim();
+    if(t&&out.length<4)out.push(t);
+  });
+  return out.join("\n");
+}
 $("checkUpdate").onclick=function(){
   var b=this;b.disabled=true;$("updNote").textContent="检查中…";
   api("/api/update/check").then(function(r){
     if(!r.configured){$("updNote").textContent="未配置更新清单（config.json 的 updateManifest）。";return;}
     if(!r.ok){$("updNote").textContent="检查失败："+(r.message||"");return;}
     if(!r.hasUpdate){$("updNote").textContent="已是最新版本。";return;}
-    upd=r;$("updNote").textContent="发现 "+r.latest+(r.notes?("："+r.notes):"");
+    upd=r;var n=updNotes(r.notes);$("updNote").textContent="发现 "+r.latest+(n?("\n"+n):"");
     $("installUpdate").style.display="";
   }).catch(function(){$("updNote").textContent="检查失败。";}).then(function(){b.disabled=false;});
 };
