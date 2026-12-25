@@ -47,7 +47,31 @@ namespace ShiDang
                 Directory.CreateDirectory(Dir);
                 var path = Path.Combine(Dir, "app-" + DateTime.Now.ToString("yyyyMMdd") + ".log");
                 var line = DateTime.Now.ToString("HH:mm:ss.fff") + " [" + level + "] " + msg + Environment.NewLine;
-                lock (Gate) File.AppendAllText(path, line, Encoding.UTF8);
+                lock (Gate)
+                {
+                    Rotate(path);
+                    File.AppendAllText(path, line, Encoding.UTF8);
+                }
+            }
+            catch { }
+        }
+
+        const long MaxLogBytes = 5 * 1024 * 1024;
+
+        // 单日日志超过 5 MB 就轮转一份 .1；顺手清掉两周前的旧日志
+        static void Rotate(string path)
+        {
+            try
+            {
+                var fi = new FileInfo(path);
+                if (!fi.Exists || fi.Length <= MaxLogBytes) return;
+                var old = path + ".1";
+                if (File.Exists(old)) File.Delete(old);
+                File.Move(path, old);
+                foreach (var f in Directory.GetFiles(Path.GetDirectoryName(path), "app-*.log"))
+                {
+                    if (File.GetLastWriteTime(f) < DateTime.Now.AddDays(-14)) File.Delete(f);
+                }
             }
             catch { }
         }
@@ -348,7 +372,7 @@ namespace ShiDang
             {
                 if (!File.Exists(_path)) return;
                 var d = Json.Parse(File.ReadAllText(_path, Encoding.UTF8)) as Dictionary<string, object>;
-                if (d == null) return;
+                if (d == null) { BackupBadProfile(); return; }
                 Terms = ReadMap(d, "terms");
                 Items = ReadObj<ItemStat>(d, "items");
                 Co = ReadCo(d, "co");
@@ -367,7 +391,18 @@ namespace ShiDang
                 }
                 LastDecay = Json.L(d, "lastDecay");
             }
-            catch (Exception ex) { Log.Warn("画像读取失败：" + ex.Message); }
+            catch (Exception ex) { Log.Warn("画像读取失败：" + ex.Message); BackupBadProfile(); }
+        }
+
+        // 读不出来的画像先留一份，下一次 Save 会把它覆盖掉
+        void BackupBadProfile()
+        {
+            try
+            {
+                if (File.Exists(_path))
+                    File.Copy(_path, _path + ".bad-" + DateTime.Now.ToString("yyyyMMddHHmmss"), true);
+            }
+            catch (Exception ex) { Log.Warn("备份损坏画像失败：" + ex.Message); }
         }
 
         static Dictionary<string, double> ReadMap(Dictionary<string, object> d, string key)
@@ -1928,15 +1963,23 @@ namespace ShiDang
                 {
                     resp.EnsureSuccessStatusCode();
                     var expected = resp.Content.Headers.ContentLength;
-                    using (var fs = File.Create(path))
-                        await resp.Content.CopyToAsync(fs).ConfigureAwait(false);
-                    var size = new FileInfo(path).Length;
-                    if (expected.HasValue && size != expected.Value)
+                    // 先写 .part，完整了再改名，中途断线不留半截文件
+                    var part = path + ".part";
+                    try
                     {
-                        try { File.Delete(path); } catch { }
-                        throw new IOException("下载不完整：预期 " + expected.Value + " 字节，实际 " + size + " 字节");
+                        using (var fs = File.Create(part))
+                            await resp.Content.CopyToAsync(fs).ConfigureAwait(false);
+                        var size = new FileInfo(part).Length;
+                        if (expected.HasValue && size != expected.Value)
+                            throw new IOException("下载不完整：预期 " + expected.Value + " 字节，实际 " + size + " 字节");
+                        File.Move(part, path);
+                        return path;
                     }
-                    return path;
+                    catch
+                    {
+                        try { if (File.Exists(part)) File.Delete(part); } catch { }
+                        throw;
+                    }
                 }
             }
         }
