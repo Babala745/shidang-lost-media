@@ -1830,7 +1830,7 @@ function renderWb(d){
       +'<td style="width:162px;text-align:right;white-space:nowrap">'+(same?'<span class="st neutral">未变化</span> ':'')
       +'<a class="act" href="'+esc(s.url)+'" target="_blank" rel="noopener">打开</a>'
       +'<a class="act" href="'+esc(s.raw)+'" target="_blank" rel="noopener">原始</a>'
-      +'<button class="act" data-saveurl="'+esc(s.raw||s.url)+'" title="把这份快照的原始 HTML 保存到本地（下载/ShiDang）">存HTML</button></td></tr>';
+      +'<a class="act" href="/api/snapshot?url='+encodeURIComponent(s.raw||s.url)+'" title="下载这份快照的原始 HTML（浏览器下载）">存HTML</a></td></tr>';
   });
 
   $("wbView").innerHTML=strip
@@ -1877,7 +1877,7 @@ function renderSite(d){
       +'<td class="mono" style="width:68px;text-align:right;color:var(--muted)">'+(s.length?kb(s.length):"—")+'</td>'
       +'<td class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a class="cellurl mono" href="'+esc(s.url)+'" target="_blank" rel="noopener" title="打开此文件快照：'+esc(s.original)+'">'+esc(s.original)+'</a></td>'
       +'<td style="width:188px;text-align:right;white-space:nowrap"><a class="act" href="'+esc(s.url)+'" target="_blank" rel="noopener">快照</a>'
-      +(s.raw?'<button class="act" data-saveurl="'+esc(s.raw)+'" title="把归档的原始文件保存到本地（下载/ShiDang）">保存</button>':'')
+      +(s.raw?'<a class="act" href="/api/snapshot?url='+encodeURIComponent(s.raw)+'" title="下载归档的原始文件（浏览器下载）">保存</a>':'')
       +'<button class="act" data-wbtl="'+esc(s.original)+'">时间线</button></td></tr>';
   }).join("");
   var head='<div class="wbstrip"><div class="wbmeta">'
@@ -1924,18 +1924,7 @@ function downloadSelected(){
     if(btn)btn.disabled=false;
   })();
 }
-function saveSnapshotFile(btn){
-  if(btn.disabled)return;
-  var url=btn.getAttribute("data-saveurl");if(!url)return;
-  var old=btn.textContent;
-  btn.disabled=true;btn.textContent="保存中…";
-  api("/api/download",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:url})})
-    .then(function(r){btn.textContent="已保存";btn.title="已保存到 "+r.path;toast("已保存："+r.path);log("保存快照 → "+r.path,"ok");})
-    .catch(function(err){btn.textContent=old;btn.disabled=false;toast("保存失败："+err.message,true);log("保存失败："+err.message,"err");});
-}
 document.addEventListener("click",function(e){
-  var sv=e.target.closest("[data-saveurl]");
-  if(sv){saveSnapshotFile(sv);return;}
   var db=e.target.closest("[data-sitedl]");
   if(db){downloadSelected();return;}
   var mb=e.target.closest("[data-sitemore]");

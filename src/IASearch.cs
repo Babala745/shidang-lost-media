@@ -18,8 +18,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
-[assembly: AssemblyVersion("1.1.10.0")]
-[assembly: AssemblyFileVersion("1.1.10.0")]
+[assembly: AssemblyVersion("1.1.11.0")]
+[assembly: AssemblyFileVersion("1.1.11.0")]
 [assembly: AssemblyTitle("拾档")]
 [assembly: AssemblyProduct("ShiDang")]
 [assembly: AssemblyDescription("Internet Archive 中文检索")]
@@ -1903,18 +1903,11 @@ namespace ShiDang
             return HtmlToText(html);
         }
 
-        public async Task<string> DownloadAsync(string url, string dir, CancellationToken ct)
+        // 快照 URL 形如 /web/<时间戳>id_/<原始 URL>：用「原始主机_路径」做文件名，例如 archive.org_index.html
+        public static string SnapshotFileName(Uri u)
         {
-            Uri u;
-            if (!Uri.TryCreate(url, UriKind.Absolute, out u) || u.Scheme != Uri.UriSchemeHttps ||
-                !u.Host.Equals("web.archive.org", StringComparison.OrdinalIgnoreCase) ||
-                !u.AbsolutePath.StartsWith("/web/", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("只允许下载 web.archive.org 的归档文件");
-
-            Directory.CreateDirectory(dir);
             var rawPath = Uri.UnescapeDataString(u.AbsolutePath);
             var name = "";
-            // 快照 URL 形如 /web/<时间戳>id_/<原始 URL>：用「原始主机_路径」做文件名，例如 archive.org_index.html
             var wm = Regex.Match(rawPath, @"^/web/[^/]+/(?:https?://)?([^/]+)(/.*)?$", RegexOptions.IgnoreCase);
             if (wm.Success)
             {
@@ -1928,6 +1921,19 @@ namespace ShiDang
             if (string.IsNullOrWhiteSpace(name)) name = Path.GetFileName(rawPath);
             if (string.IsNullOrWhiteSpace(name)) name = (u.Host ?? "archive") + ".html";
             foreach (var ch in Path.GetInvalidFileNameChars()) name = name.Replace(ch, '_');
+            return name;
+        }
+
+        public async Task<string> DownloadAsync(string url, string dir, CancellationToken ct)
+        {
+            Uri u;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out u) || u.Scheme != Uri.UriSchemeHttps ||
+                !u.Host.Equals("web.archive.org", StringComparison.OrdinalIgnoreCase) ||
+                !u.AbsolutePath.StartsWith("/web/", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("只允许下载 web.archive.org 的归档文件");
+
+            Directory.CreateDirectory(dir);
+            var name = SnapshotFileName(u);
             name = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + name;
             var path = Path.Combine(dir, name);
             for (int i = 2; File.Exists(path); i++)
@@ -2610,6 +2616,7 @@ namespace ShiDang
                 }
                 if (path == "/api/ai" || path == "/api/search" || path == "/api/item" || path == "/api/related"
                     || path == "/api/sites" || path == "/api/wayback" || path == "/api/wayback/diff" || path == "/api/update/check"
+                    || path == "/api/snapshot"
                     || path == "/api/config" || path == "/api/watch" || path == "/api/cases" || path == "/api/library"
                     || path == "/api/expand" || path == "/api/meta")
                 {
@@ -2704,6 +2711,7 @@ namespace ShiDang
                 case "/api/wayback": await HandleWayback(ctx).ConfigureAwait(false); break;
         case "/api/sites": await HandleSites(ctx).ConfigureAwait(false); break;
                 case "/api/download": await HandleDownload(ctx).ConfigureAwait(false); break;
+                case "/api/snapshot": await HandleSnapshotDownload(ctx).ConfigureAwait(false); break;
                 case "/api/wayback/diff": await HandleWaybackDiff(ctx).ConfigureAwait(false); break;
                 case "/api/update/check": await HandleUpdateCheck(ctx).ConfigureAwait(false); break;
                 case "/api/update/install": await HandleUpdateInstall(ctx).ConfigureAwait(false); break;
@@ -3632,6 +3640,60 @@ namespace ShiDang
             {
                 Log.Warn("下载失败：" + ex.Message);
                 SendJson(ctx, new { ok = false, message = ex.Message }, 502);
+            }
+        }
+
+        // 浏览器直接下载快照：GET /api/snapshot?url=<web.archive.org/web/...>
+        // 以 attachment 流式返回，浏览器自己出现下载进度，不写本地目录、不弹提示
+        async Task HandleSnapshotDownload(HttpListenerContext ctx)
+        {
+            var url = QS(ctx, "url").Trim();
+            Uri u;
+            if (url.Length == 0 || !Uri.TryCreate(url, UriKind.Absolute, out u) || u.Scheme != Uri.UriSchemeHttps ||
+                !u.Host.Equals("web.archive.org", StringComparison.OrdinalIgnoreCase) ||
+                !u.AbsolutePath.StartsWith("/web/", StringComparison.OrdinalIgnoreCase))
+            {
+                SendJson(ctx, new { ok = false, message = "只允许下载 web.archive.org 的归档文件" }, 400);
+                return;
+            }
+            var started = false;
+            try
+            {
+                var name = WaybackClient.SnapshotFileName(u);
+                using (var c = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate }))
+                {
+                    c.Timeout = TimeSpan.FromMinutes(10);
+                    c.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "ShiDang/1.0 (Windows; local client)");
+                    using (var up = await c.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+                    {
+                        if (!up.IsSuccessStatusCode)
+                        {
+                            SendJson(ctx, new { ok = false, message = "归档站点返回 " + (int)up.StatusCode }, 502);
+                            return;
+                        }
+                        ctx.Response.StatusCode = 200;
+                        var ct = up.Content.Headers.ContentType;
+                        ctx.Response.ContentType = ct != null ? ct.ToString() : "application/octet-stream";
+                        var len = up.Content.Headers.ContentLength;
+                        if (len.HasValue && (up.Content.Headers.ContentEncoding == null || up.Content.Headers.ContentEncoding.Count == 0))
+                            ctx.Response.ContentLength64 = len.Value;
+                        ctx.Response.Headers["Content-Disposition"] = "attachment; filename=\"" + name.Replace("\"", "_") + "\"; filename*=UTF-8''" + Uri.EscapeDataString(name);
+                        ctx.Response.Headers["Cache-Control"] = "no-store";
+                        started = true;
+                        using (var fs = await up.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                            await fs.CopyToAsync(ctx.Response.OutputStream).ConfigureAwait(false);
+                        ctx.Response.OutputStream.Close();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("快照下载失败：" + ex.Message);
+                if (!started)
+                {
+                    try { SendJson(ctx, new { ok = false, message = ex.Message }, 502); } catch { }
+                }
+                else { try { ctx.Response.Abort(); } catch { } }
             }
         }
 

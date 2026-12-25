@@ -1,6 +1,6 @@
 {
-    "version":  "1.1.10",
-    "url":  "https://github.com/Babala745/shidang-lost-media/releases/download/v1.1.10/ShiDangSetup.exe",
-    "notes":  "网页回溯快照新增「存HTML」按钮，直接把原始 HTML 保存到本地\n站点文件列表的「下载」改为真正保存到本地\n保存的文件名用原始域名_路径，例如 archive.org_index.html",
-    "sha256":  "07e088fdd89586cd4838ae581e5d2f4e037374e63781390927ae534f04f7f6c1"
+    "version":  "1.1.11",
+    "url":  "https://github.com/Babala745/shidang-lost-media/releases/download/v1.1.11/ShiDangSetup.exe",
+    "notes":  "「存HTML」改为由浏览器直接下载，出现在浏览器下载栏\n不再保存到 下载\\ShiDang 后再弹提示\n文件名仍是 原始域名_路径，如 archive.org_index.html",
+    "sha256":  "b83cfc0050a2017da5f7bf6bf12352b436e31c949c7022291f14832e0ad0bf31"
 }
