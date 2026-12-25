@@ -1,6 +1,6 @@
 {
-    "version":  "1.1.11",
-    "url":  "https://github.com/Babala745/shidang-lost-media/releases/download/v1.1.11/ShiDangSetup.exe",
-    "notes":  "「存HTML」改为由浏览器直接下载，出现在浏览器下载栏\n不再保存到 下载\\ShiDang 后再弹提示\n文件名仍是 原始域名_路径，如 archive.org_index.html",
-    "sha256":  "b83cfc0050a2017da5f7bf6bf12352b436e31c949c7022291f14832e0ad0bf31"
+    "version":  "1.1.12",
+    "url":  "https://github.com/Babala745/shidang-lost-media/releases/download/v1.1.12/ShiDangSetup.exe",
+    "notes":  "更换软件图标：暗紫到墨青渐变底 + 荧光青柠 / 水蓝回溯环 + 米白「档」\n图标改为 16–256 多尺寸，任务栏和桌面小图标更清晰",
+    "sha256":  "f193c942883d01a32705a029e77dd1dbfbd1745b91c25c51ceb6adde600196ca"
 }
