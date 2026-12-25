@@ -2154,6 +2154,44 @@ namespace ShiDang
             return c;
         }
 
+        static readonly object TokenGate = new object();
+        static int _tokenDay, _tokensToday;
+
+        // 进程内当天的 token 用量：响应带 usage 就用它，没给就按字符数估一个
+        public static int TokensToday
+        {
+            get
+            {
+                lock (TokenGate) return SameDay() ? _tokensToday : 0;
+            }
+        }
+
+        static bool SameDay()
+        {
+            var day = DateTime.Now.Year * 1000 + DateTime.Now.DayOfYear;
+            if (day == _tokenDay) return true;
+            _tokenDay = day;
+            _tokensToday = 0;
+            return false;
+        }
+
+        static void AddTokens(int n)
+        {
+            if (n <= 0) return;
+            lock (TokenGate) { SameDay(); _tokensToday += n; }
+        }
+
+        static int UsageTokens(Dictionary<string, object> root)
+        {
+            var usage = Json.D(root, "usage");
+            if (usage == null) return 0;
+            var total = (int)Json.L(usage, "total_tokens");
+            if (total <= 0) total = (int)(Json.L(usage, "prompt_tokens") + Json.L(usage, "completion_tokens"));
+            return total > 0 ? total : 0;
+        }
+
+        static int RoughTokens(string s) { return (s ?? "").Length / 3; }
+
         public AiClient(string baseUrl, string key, string model, double temp, int maxTokens, bool reasoning = false, string effort = "low", int contextChars = 6000)
         {
             _base = (baseUrl ?? "").Trim();
@@ -2310,6 +2348,8 @@ namespace ShiDang
                     {
                         var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
                         var root = Json.Obj(body);
+                        var used = UsageTokens(root);
+                        AddTokens(used > 0 ? used : RoughTokens(json) + RoughTokens(body));
                         var choices = Json.A(root, "choices");
                         if (choices == null || choices.Length == 0) return "";
                         var msg = Json.D(choices[0] as Dictionary<string, object>, "message");
@@ -2320,6 +2360,7 @@ namespace ShiDang
                     }
 
                     var sb = new StringBuilder();
+                    var streamUsed = 0;
                     using (var s = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
                     using (var reader = new StreamReader(s, Encoding.UTF8))
                     {
@@ -2333,6 +2374,7 @@ namespace ShiDang
                             try
                             {
                                 var root = Json.Obj(data);
+                                if (streamUsed == 0) streamUsed = UsageTokens(root);
                                 var choices = Json.A(root, "choices");
                                 if (choices == null || choices.Length == 0) continue;
                                 var delta = Json.D(choices[0] as Dictionary<string, object>, "delta");
@@ -2346,6 +2388,7 @@ namespace ShiDang
                             catch { }
                         }
                     }
+                    AddTokens(streamUsed > 0 ? streamUsed : RoughTokens(json) + RoughTokens(sb.ToString()));
                     return sb.ToString();
                 }
             }
@@ -2500,9 +2543,6 @@ namespace ShiDang
         readonly object _caseGate = new object();
         HttpListener _listener;
         public int Port { get; private set; }
-
-        static readonly Dictionary<string, int> AiTokensByDay = new Dictionary<string, int>();
-        static int _aiTokensToday;
 
         public Server(ConfigStore store, Profile profile, string dataDir, string uiHtml, string version)
         {
@@ -3449,7 +3489,7 @@ namespace ShiDang
 
                 AiPlan plan = null;
                 string aiNotice = null;
-                if (ai.Ready && _aiTokensToday < _cfg.Ai.DailyTokenLimit)
+                if (ai.Ready && AiClient.TokensToday < _cfg.Ai.DailyTokenLimit)
                 {
                     try { plan = await ai.PlanAsync(q, cts.Token); }
                     catch (Exception ex) { Log.Warn("规划失败：" + ex.Message); aiNotice = "AI 规划失败，已用原词检索"; }
@@ -3519,7 +3559,7 @@ namespace ShiDang
 
                 await sse.Send("stage", new { stage = "rank", text = "正在重排候选" });
 
-                if (ai.Ready && merged.Items.Count > 1 && _aiTokensToday < _cfg.Ai.DailyTokenLimit)
+                if (ai.Ready && merged.Items.Count > 1 && AiClient.TokensToday < _cfg.Ai.DailyTokenLimit)
                 {
                     try
                     {
@@ -3568,7 +3608,7 @@ namespace ShiDang
 
                 await sse.Send("stage", new { stage = "answer", text = "正在生成报告" });
 
-                if (ai.Ready && top.Count > 0 && _aiTokensToday < _cfg.Ai.DailyTokenLimit)
+                if (ai.Ready && top.Count > 0 && AiClient.TokensToday < _cfg.Ai.DailyTokenLimit)
                 {
                     try
                     {
