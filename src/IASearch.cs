@@ -2500,12 +2500,12 @@ namespace ShiDang
     internal class SseWriter
     {
         readonly HttpListenerResponse _res;
-        readonly CancellationToken _ct;
+        readonly CancellationTokenSource _cts;
 
-        public SseWriter(HttpListenerResponse res, CancellationToken ct)
+        public SseWriter(HttpListenerResponse res, CancellationTokenSource cts)
         {
             _res = res;
-            _ct = ct;
+            _cts = cts;
             res.StatusCode = 200;
             res.ContentType = "text/event-stream; charset=utf-8";
             res.Headers["Cache-Control"] = "no-cache, no-transform";
@@ -2517,8 +2517,17 @@ namespace ShiDang
         {
             var json = Json.Encode(data ?? new { });
             var bytes = Encoding.UTF8.GetBytes("event: " + ev + "\ndata: " + json + "\n\n");
-            await _res.OutputStream.WriteAsync(bytes, 0, bytes.Length, _ct).ConfigureAwait(false);
-            await _res.OutputStream.FlushAsync(_ct).ConfigureAwait(false);
+            try
+            {
+                await _res.OutputStream.WriteAsync(bytes, 0, bytes.Length, _cts.Token).ConfigureAwait(false);
+                await _res.OutputStream.FlushAsync(_cts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                // 页面关了或刷新了，写不出去：取消这一轮的 AI 调用，别在后台继续烧 token
+                try { _cts.Cancel(); } catch { }
+                throw;
+            }
         }
 
         public void Close()
@@ -3477,8 +3486,8 @@ namespace ShiDang
             int size = Math.Max(1, Math.Min(50, QI(ctx, "pageSize", _cfg.PageSize)));
             var filter = ReadFilter(ctx);
 
-            var cts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken.None);
-            var sse = new SseWriter(ctx.Response, cts.Token);
+            var cts = new CancellationTokenSource();
+            var sse = new SseWriter(ctx.Response, cts);
             var ai = BuildAi();
 
             try
