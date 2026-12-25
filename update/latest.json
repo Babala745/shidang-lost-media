@@ -1,6 +1,6 @@
 {
-    "version":  "1.1.9",
-    "url":  "https://github.com/Babala745/shidang-lost-media/releases/download/v1.1.9/ShiDangSetup.exe",
-    "notes":  "更新提示精简为 3–4 行纯文本，不再出现井号等 Markdown 符号\n更新提示改为多行显示",
-    "sha256":  "e19b94a91b47c29de92b6a2c20fecc9bc71664e1982a7db8aabc345d2a10ec6c"
+    "version":  "1.1.10",
+    "url":  "https://github.com/Babala745/shidang-lost-media/releases/download/v1.1.10/ShiDangSetup.exe",
+    "notes":  "网页回溯快照新增「存HTML」按钮，直接把原始 HTML 保存到本地\n站点文件列表的「下载」改为真正保存到本地\n保存的文件名用原始域名_路径，例如 archive.org_index.html",
+    "sha256":  "07e088fdd89586cd4838ae581e5d2f4e037374e63781390927ae534f04f7f6c1"
 }

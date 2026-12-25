@@ -18,8 +18,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
-[assembly: AssemblyVersion("1.1.9.0")]
-[assembly: AssemblyFileVersion("1.1.9.0")]
+[assembly: AssemblyVersion("1.1.10.0")]
+[assembly: AssemblyFileVersion("1.1.10.0")]
 [assembly: AssemblyTitle("拾档")]
 [assembly: AssemblyProduct("ShiDang")]
 [assembly: AssemblyDescription("Internet Archive 中文检索")]
@@ -1912,7 +1912,20 @@ namespace ShiDang
                 throw new InvalidOperationException("只允许下载 web.archive.org 的归档文件");
 
             Directory.CreateDirectory(dir);
-            var name = Path.GetFileName(Uri.UnescapeDataString(u.AbsolutePath));
+            var rawPath = Uri.UnescapeDataString(u.AbsolutePath);
+            var name = "";
+            // 快照 URL 形如 /web/<时间戳>id_/<原始 URL>：用「原始主机_路径」做文件名，例如 archive.org_index.html
+            var wm = Regex.Match(rawPath, @"^/web/[^/]+/(?:https?://)?([^/]+)(/.*)?$", RegexOptions.IgnoreCase);
+            if (wm.Success)
+            {
+                var hostPart = wm.Groups[1].Value.Replace(":", "_");
+                var pathPart = (wm.Groups[2].Value ?? "").Trim('/');
+                if (pathPart.Length == 0) pathPart = "index.html";
+                else if (pathPart.IndexOf('.') < 0) pathPart += ".html";
+                name = hostPart + "_" + pathPart.Replace('/', '_');
+                if (name.Length > 90) name = name.Substring(0, 90);
+            }
+            if (string.IsNullOrWhiteSpace(name)) name = Path.GetFileName(rawPath);
             if (string.IsNullOrWhiteSpace(name)) name = (u.Host ?? "archive") + ".html";
             foreach (var ch in Path.GetInvalidFileNameChars()) name = name.Replace(ch, '_');
             name = DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + name;
