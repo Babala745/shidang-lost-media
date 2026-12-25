@@ -18,8 +18,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
-[assembly: AssemblyVersion("1.1.12.0")]
-[assembly: AssemblyFileVersion("1.1.12.0")]
+[assembly: AssemblyVersion("1.1.13.0")]
+[assembly: AssemblyFileVersion("1.1.13.0")]
 [assembly: AssemblyTitle("拾档")]
 [assembly: AssemblyProduct("ShiDang")]
 [assembly: AssemblyDescription("Internet Archive 中文检索")]
@@ -1570,9 +1570,35 @@ namespace ShiDang
         const double PlatformWeight = 0.08;
 
         // 排序分：条目数 × 平台降权 × 停运加权 × 古早加权（仅影响顺序，不是事实断言）
+        // 用户想找的就是某个大平台时（如搜“B站”“bilibili”“youtube”），不再把它当平台降权
+        static readonly Dictionary<string, string> PlatformAlias = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            {"b站","bilibili.com"}, {"哔哩哔哩","bilibili.com"},
+            {"油管","youtube.com"}, {"知乎","zhihu.com"}, {"微博","weibo.com"}, {"豆瓣","douban.com"},
+            {"小红书","xiaohongshu.com"}, {"抖音","douyin.com"}, {"快手","kuaishou.com"},
+            {"网易云音乐","163.com"}, {"网易云","163.com"}, {"优酷","youku.com"}, {"土豆","tudou.com"},
+            {"爱奇艺","iqiyi.com"}, {"乐视","letv.com"}, {"贴吧","baidu.com"},
+            {"推特","twitter.com"}, {"github","github.com"}
+        };
+
+        internal static bool IsQueriedPlatform(string host, string q)
+        {
+            if (string.IsNullOrEmpty(host) || string.IsNullOrEmpty(q)) return false;
+            var h = host.ToLowerInvariant();
+            var baseName = h;
+            var dot = h.IndexOf('.');
+            if (dot > 0) baseName = h.Substring(0, dot);
+            var query = q.ToLowerInvariant();
+            foreach (var kv in PlatformAlias)
+                if (query.IndexOf(kv.Key, StringComparison.Ordinal) >= 0 && (h == kv.Value || h.EndsWith("." + kv.Value, StringComparison.Ordinal)))
+                    return true;
+            if (baseName.Length >= 4 && query.IndexOf(baseName, StringComparison.Ordinal) >= 0) return true;
+            return false;
+        }
+
         internal static double SiteRank(SiteHit x)
         {
-            double mult = x.Platform ? PlatformWeight : 1.0;
+            double mult = (x.Platform && !x.Exempt) ? PlatformWeight : 1.0;
             if (x.Dead) mult *= 2.0;
             if (x.OldestYear > 0)
             {
@@ -1680,6 +1706,7 @@ namespace ShiDang
         public string Via { get; set; }
         public int OldestYear { get; set; }
         public bool Dead { get; set; }
+        public bool Exempt { get; set; }
     }
 
     // ---------------------------------------------------------------- wayback
@@ -3719,6 +3746,8 @@ namespace ShiDang
         async Task HandleSites(HttpListenerContext ctx)
         {
             var q = QS(ctx, "q").Trim();
+            var siteSort = QS(ctx, "sort").Trim().ToLowerInvariant();
+            var siteScope = QS(ctx, "scope").Trim().ToLowerInvariant();
             if (q.Length == 0) { SendJson(ctx, new { error = "empty_query" }, 400); return; }
             // “AND / ???” 这类无实际词的查询直接 400，不往归档里发无效 Lucene
             if (IaClient.SiteTerms(q).Count == 0) { SendJson(ctx, new { error = "empty_query" }, 400); return; }
@@ -3780,6 +3809,9 @@ namespace ShiDang
                         else { s.Via = "en"; map[s.Host] = s; }
                     }
                 }
+                // 搜的就是某个大平台时，不把它当平台降权
+                foreach (var s in map.Values)
+                    if (IaClient.IsQueriedPlatform(s.Host, q)) s.Exempt = true;
                 // 域名解析探测（最多 60 个候选，整体封顶 1.3 秒）：解析失败的站点大概率已停运
                 try
                 {
@@ -3793,11 +3825,21 @@ namespace ShiDang
                     }
                 }
                 catch { }
-                var sites = map.Values
-                    .OrderByDescending(IaClient.SiteRank)
-                    .ThenBy(x => x.Platform ? 1 : 0)
-                    .ThenBy(x => x.Host, StringComparer.Ordinal)
-                    .Take(60).ToList();
+                // 范围筛选：全部 / 排除大平台 / 仅疑似停运 / 仅古早（≤2012）
+                IEnumerable<SiteHit> pool = map.Values;
+                if (siteScope == "personal") pool = pool.Where(x => !x.Platform || x.Exempt);
+                else if (siteScope == "dead") pool = pool.Where(x => x.Dead);
+                else if (siteScope == "old") pool = pool.Where(x => x.OldestYear > 0 && x.OldestYear <= 2012);
+                // 排序：推荐（个人站/停运/古早优先）/ 条目数 / 疑似停运优先 / 最早归档优先
+                List<SiteHit> sites;
+                if (siteSort == "count")
+                    sites = pool.OrderByDescending(x => Math.Min(x.Count, 10)).ThenBy(x => x.Host, StringComparer.Ordinal).Take(60).ToList();
+                else if (siteSort == "dead")
+                    sites = pool.OrderByDescending(x => x.Dead ? 1 : 0).ThenByDescending(IaClient.SiteRank).ThenBy(x => x.Host, StringComparer.Ordinal).Take(60).ToList();
+                else if (siteSort == "old")
+                    sites = pool.OrderBy(x => x.OldestYear > 0 ? x.OldestYear : 9999).ThenByDescending(IaClient.SiteRank).ThenBy(x => x.Host, StringComparer.Ordinal).Take(60).ToList();
+                else
+                    sites = pool.OrderByDescending(IaClient.SiteRank).ThenBy(x => (x.Platform && !x.Exempt) ? 1 : 0).ThenBy(x => x.Host, StringComparer.Ordinal).Take(60).ToList();
                 SendJson(ctx, new
                 {
                     q = q,

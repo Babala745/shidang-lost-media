@@ -1,6 +1,6 @@
 {
-    "version":  "1.1.12",
-    "url":  "https://github.com/Babala745/shidang-lost-media/releases/download/v1.1.12/ShiDangSetup.exe",
-    "notes":  "更换软件图标：暗紫到墨青渐变底 + 荧光青柠 / 水蓝回溯环 + 米白「档」\n图标改为 16–256 多尺寸，任务栏和桌面小图标更清晰",
-    "sha256":  "f193c942883d01a32705a029e77dd1dbfbd1745b91c25c51ceb6adde600196ca"
+    "version":  "1.1.13",
+    "url":  "https://github.com/Babala745/shidang-lost-media/releases/download/v1.1.13/ShiDangSetup.exe",
+    "notes":  "找站结果新增筛选：排序（推荐 / 按条目数 / 疑似停运优先 / 最早归档优先）+ 范围（全部 / 排除大平台 / 仅疑似停运 / 仅古早）\n直接搜「B站」「bilibili」「youtube」等平台名时，该平台不再被降权，正常排到第一",
+    "sha256":  "4f9a5d38b3fcdd91ff10df87640c6af69668b46171e25bfcdf5bdd5e94ba057f"
 }
