@@ -3092,11 +3092,12 @@ namespace ShiDang
             var qForTranslate = q;
             List<string> usedVariants = null;
             var varTasks = new List<Task<SearchResponse>>();
+            var varCts = CancellationTokenSource.CreateLinkedTokenSource(token);
             if (expand && page == 1 && Translate.HasCjk(q))
             {
                 var vs = Translate.Variants(q);
                 foreach (var v in vs.Take(3))
-                    varTasks.Add(_ia.SearchAsync(v, channel, page, size, sort, filter, token));
+                    varTasks.Add(_ia.SearchAsync(v, channel, page, size, sort, filter, varCts.Token));
                 if (varTasks.Count > 0) usedVariants = vs.Take(3).ToList();
             }
 
@@ -3108,10 +3109,11 @@ namespace ShiDang
                 var zhTask = _ia.SearchAsync(q, channel, page, size, sort, filter, token);
 
                 Task<SearchResponse> enTask = null;
+                var enCts = CancellationTokenSource.CreateLinkedTokenSource(token);
                 if (page == 1 && QS(ctx, "multi", "1") != "0" && Translate.HasCjk(q))
                 {
                     enQuery = Translate.Expand(qForTranslate);
-                    if (!string.IsNullOrEmpty(enQuery)) enTask = _ia.SearchAsync(enQuery, channel, 1, size, sort, filter, token);
+                    if (!string.IsNullOrEmpty(enQuery)) enTask = _ia.SearchAsync(enQuery, channel, 1, size, sort, filter, enCts.Token);
                 }
 
                 res = await zhTask.ConfigureAwait(false);
@@ -3123,6 +3125,12 @@ namespace ShiDang
                     {
                         var all = Task.WhenAll(varTasks);
                         var vdone = await Task.WhenAny(all, Task.Delay(4000)).ConfigureAwait(false);
+                        if (vdone != all)
+                        {
+                            // 超时就取消，别让变体查询继续占着 IA 的连接槽
+                            varCts.Cancel();
+                            _ = all.ContinueWith(t => { var ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                        }
                         if (vdone == all)
                         {
                             var seenV = new HashSet<string>(res.Items.Select(x => x.Id));
@@ -3146,6 +3154,8 @@ namespace ShiDang
                         var done = await Task.WhenAny(enTask, Task.Delay(4500)).ConfigureAwait(false);
                         if (done != enTask)
                         {
+                            enCts.Cancel();
+                            _ = enTask.ContinueWith(t => { var ignored = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
                             Log.Warn("跨语言检索超时，已跳过");
                             res.Notice = "跨语言召回超时，已跳过（不影响本次结果）";
                         }
