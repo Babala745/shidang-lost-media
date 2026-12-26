@@ -177,6 +177,15 @@ html[data-theme="dark"] .tag.cross{border-color:#5e4d29;color:#d3b271;background
 .act:hover{color:var(--accent)}
 .lnk{border:0;background:none;padding:0;margin:0;color:inherit;font:inherit;cursor:pointer;text-align:left}
 .lnk:hover{color:var(--accent);text-decoration:underline}
+.thumbs{padding:8px 8px 12px}
+.thumbs-h{font-size:11px;color:var(--muted);margin:0 0 6px;display:flex;justify-content:space-between;align-items:center}
+.thumbs-h span{font-size:10px;color:var(--faint)}
+.thumb,.thumb-big{display:block;position:relative;border:1px solid var(--border2);border-radius:4px;overflow:hidden;margin-bottom:8px;background:var(--paper);padding:0;text-align:left;cursor:pointer;width:100%}
+.thumb img,.thumb-big img{display:block;width:100%;height:auto;background:var(--paper2);min-height:56px}
+.thumb-t{display:block;padding:3px 6px;font:10px var(--mono);color:var(--muted);background:var(--paper2);border-top:1px solid var(--line3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thumb:hover,.thumb-big:hover{border-color:var(--accent)}
+.thumbs-note{font-size:10.5px;color:var(--faint);line-height:1.5;margin-top:4px}
+.thumb.noimg img,.thumb-big.noimg img{display:none}
 a.cellurl{color:var(--ink2);display:block;overflow:hidden;text-overflow:ellipsis}
 a.cellurl:hover{color:var(--accent);text-decoration:underline}
 .starbtn{border:0;background:none;cursor:pointer;color:var(--faint);padding:0 2px;font-size:13px;line-height:1}
@@ -1713,6 +1722,7 @@ function renderSites(d,q){
     };
   });
   setStatus('<span class="dot"></span><b>'+list.length+'</b> '+(isEn()?'sites':'个站点')+' · '+esc(q));
+  sitesThumbPanel(list);
 }
 function runWb(more){
   S.q=($("q").value||"").trim();MODEQ[S.mode]=S.q;
@@ -1789,11 +1799,50 @@ function wireMore(){
     if(r.top<=h+240)runWb(true);
   },{passive:true,capture:true});
 }
+function hostOf(u){
+  try{
+    var s=String(u||"").trim();
+    if(!s||!/[.\/:]/.test(s))return "";
+    if(s.indexOf("://")<0)s="http://"+s;
+    return new URL(s).hostname.toLowerCase().replace(/^www\./,"");
+  }catch(e){return "";}
+}
+function thumbPanel(host,firstUrl,count){
+  var side=$("side");if(!side)return;
+  if(!host){side.innerHTML="";return;}
+  side.classList.remove("hidden");
+  side.innerHTML='<div class="thumbs"><div class="thumbs-h">站点缩略图</div>'
+    +'<a class="thumb-big" href="'+esc(firstUrl||("https://web.archive.org/web/*/"+host))+'" target="_blank" rel="noopener" title="打开快照">'
+    +'<img loading="lazy" src="https://web.archive.org/thumb/'+encodeURIComponent(host)+'" alt="" onerror="this.parentNode.classList.add(\'noimg\');this.style.display=\'none\'">'
+    +'<span class="thumb-t">'+esc(host)+(count?(" · "+count):"")+'</span></a>'
+    +'<div class="thumbs-note">Wayback 站点截图（128×96，取最新抓取），不随快照时间变化；点图打开最新快照。</div></div>';
+}
+function sitesThumbPanel(list){
+  var side=$("side");if(!side)return;
+  if(!list||!list.length){side.innerHTML="";return;}
+  side.classList.remove("hidden");
+  var h='<div class="thumbs"><div class="thumbs-h">站点缩略图<span>'+(isEn()?"click to view":"点图看快照")+'</span></div>';
+  list.slice(0,12).forEach(function(s){
+    h+='<button class="thumb" data-thost="'+esc(s.host)+'" title="查看 '+esc(s.host)+' 的快照">'
+      +'<img loading="lazy" src="https://web.archive.org/thumb/'+encodeURIComponent(s.host)+'" alt="" onerror="this.style.display=\'none\'">'
+      +'<span class="thumb-t">'+esc(s.host)+'</span></button>';
+  });
+  h+='</div>';
+  side.innerHTML=h;
+}
+document.addEventListener("click",function(e){
+  var b=e.target.closest("[data-thost]");if(!b)return;
+  var h=b.getAttribute("data-thost");
+  $("q").value=h;MODEQ[S.mode]=h;
+  $("wbSite").checked=false;$("wbPrefix").checked=false;
+  runWb();
+});
 function renderWb(d){
   if(d.site){renderSite(d);return;}
   if(d.error){var wv=$("wbView");wv.innerHTML='<div class="errbox"><b>查询失败</b>'+esc(d.message||d.error)+'</div>';wv.style.display="";return;}
   var snaps=d.snapshots||[];S.wb={snaps:snaps,sel:[],nearest:d.nearest};
   S.wbUrl=d.url;
+  thumbPanel(hostOf(d.url), snaps.length?snaps[0].url:"", snaps.length);
   $("wbDiff").disabled=true;$("wbExport").disabled=!snaps.length;
   $("countChip").textContent=snaps.length+(isEn()?" snapshots":" 个快照");
   log("← "+snaps.length+" 个快照 · "+d.url,"ok");
@@ -1872,6 +1921,7 @@ function renderSite(d){
     $("wbDiff").disabled=true;$("wbExport").disabled=!S.siteSnaps.length;
   }
   var snaps=S.siteSnaps||[],wv=$("wbView");
+  thumbPanel(hostOf((S.siteData&&S.siteData.url)||S.wbUrl||""), snaps.length?snaps[0].url:"", snaps.length);
   if(!snaps.length){
     state("没有站点文件记录","可能从未被爬取、robots.txt 排除，或 CDX 暂不可用。");
     setStatus('<span class="dot off"></span>无站点文件');return;
@@ -2013,7 +2063,9 @@ function setMode(m){
   $("btnFilters").style.display=m==="archive"?"":"none";
   if(m!=="archive")$("adv").classList.remove("open");
   $("btnSearch").textContent=m==="wayback"?"查询":"检索";
-  $("side").classList.toggle("hidden",m==="wayback");
+  $("side").classList.remove("hidden");
+  if(m==="wayback")$("side").innerHTML="";
+  else if($("side").querySelector(".thumbs"))$("side").innerHTML="";
   if(m==="wayback")hideDetail();
   $("q").placeholder=m==="wayback"?T("网址 / 域名，或关键词（按主题找站），例如 example.com、音乐"):T("输入中文关键词，例如：民国 画报 / 上海 电影院");
   $("notice").innerHTML="";$("aiPane").innerHTML="";$("countChip").textContent="";
