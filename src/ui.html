@@ -578,7 +578,7 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
   <div class="tb-row" id="waybackMore" style="display:none">
     <span class="lbl">状态</span>
     <select class="mini" id="wbStatus">
-      <option value="">全部</option><option value="200">200</option><option value="301">301</option>
+      <option value="">全部</option><option value="2..">2xx 成功</option><option value="200">200</option><option value="301">301</option>
       <option value="302">302</option><option value="404">404</option><option value="403">403</option>
       <option value="503">503</option>
     </select>
@@ -586,8 +586,22 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
     <select class="mini" id="wbMime">
       <option value="">全部</option><option value="text/html">text/html</option>
       <option value="image/">image/*</option><option value="application/pdf">application/pdf</option>
+      <option value="audio/">audio/*</option><option value="video/">video/*</option>
+      <option value="text/css">text/css</option><option value="application/javascript">application/javascript</option>
+      <option value="application/zip">application/zip</option>
     </select>
     <label class="chk"><input type="checkbox" id="wbCollapse" checked> 按内容去重</label>
+    <span class="lbl">合并</span>
+    <select class="mini" id="wbPer" title="按时间合并：每天 / 每月 / 每年只留第一条">
+      <option value="">不合并</option><option value="day">每天一条</option><option value="month">每月一条</option><option value="year">每年一条</option>
+    </select>
+    <label class="chk" title="排除图片、脚本、样式、字体、音视频等静态资源"><input type="checkbox" id="wbNoAssets"> 排除静态资源</label>
+    <span class="lbl">匹配</span>
+    <select class="mini" id="wbMatch" title="CDX 匹配方式：前缀 / 主机 / 整个域名 / 精确">
+      <option value="">默认</option><option value="prefix">前缀</option><option value="host">主机</option><option value="domain">整个域名</option><option value="exact">精确</option>
+    </select>
+    <input class="fin" id="wbKw" placeholder="URL 含…" style="width:92px" title="URL 必须包含的关键词">
+    <input class="fin" id="wbXkw" placeholder="URL 排除…" style="width:92px" title="URL 中要排除的关键词">
     <label class="chk" title="只显示摘要（digest）跟上一条不同的快照，即页面确实变过的版本"><input type="checkbox" id="wbChanged"> 只看有变化</label>
     <label class="chk"><input type="checkbox" id="wbRev" checked> 最新优先</label>
   </div>
@@ -1743,11 +1757,19 @@ function runWb(more){
   $("notice").innerHTML="";
   var t0=Date.now();
   var wu=S.q;
-  if(site||$("wbPrefix").checked)if(!site)wu=wu.replace(/\/+$/,"")+"/*";
-  if(site&&wu.indexOf("*")<0)wu=wu.replace(/\/+$/,"")+"/*";
+  var wbMatch=($("wbMatch")&&$("wbMatch").value)||"";
+  if(!wbMatch){
+    if(site||$("wbPrefix").checked)if(!site)wu=wu.replace(/\/+$/,"")+"/*";
+    if(site&&wu.indexOf("*")<0)wu=wu.replace(/\/+$/,"")+"/*";
+  }
   var p={url:wu,from:$("wbFrom").value,to:$("wbTo").value,status:$("wbStatus").value,
     mime:$("wbMime").value,collapse:($("wbCollapse").checked&&!$("wbChanged").checked)?"1":"0",
     reverse:site?"0":($("wbRev").checked?"1":"0"),limit:10};
+  if(wbMatch)p.match=wbMatch;
+  var wbPer=($("wbPer")&&$("wbPer").value)||"";if(wbPer)p.per=wbPer;
+  if($("wbNoAssets")&&$("wbNoAssets").checked)p.noassets="1";
+  var wbKw=($("wbKw")&&$("wbKw").value||"").trim();if(wbKw)p.kw=wbKw;
+  var wbXkw=($("wbXkw")&&$("wbXkw").value||"").trim();if(wbXkw)p.xkw=wbXkw;
   if(site)p.dedupe="urlkey";
   if(site){var ext=($("wbExt").value||"").trim().replace(/^\./,"");if(ext)p.ext=ext;}
   if(!more){S.hasMore=false;}

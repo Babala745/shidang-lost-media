@@ -1791,7 +1791,51 @@ namespace ShiDang
             }
         }
 
-        public async Task<List<Snapshot>> ListAsync(string url, string from, string to, string status, string mime, bool collapse, int limit, bool reverse = false, string collapseMode = null, string ext = null)
+        // 追加 CDX 筛选参数：matchType / 时间合并 / 排除静态资源 / URL 包含或排除关键词
+        static void AppendCdxFilters(StringBuilder sb, string matchType, string urlInclude, string urlExclude, string per, bool noAssets, bool collapse, string collapseMode, string ext)
+        {
+            if (!string.IsNullOrEmpty(matchType))
+            {
+                var mt = matchType.ToLowerInvariant();
+                if (mt == "exact" || mt == "prefix" || mt == "host" || mt == "domain")
+                    sb.Append("&matchType=").Append(mt);
+            }
+            if (!string.IsNullOrEmpty(collapseMode)) sb.Append("&collapse=").Append(Uri.EscapeDataString(collapseMode));
+            else if (!string.IsNullOrEmpty(per))
+            {
+                var p = per.ToLowerInvariant();
+                var n = p == "day" ? 8 : (p == "month" ? 6 : (p == "year" ? 4 : 0));
+                if (n > 0) sb.Append("&collapse=timestamp:").Append(n);
+            }
+            else if (collapse && string.IsNullOrEmpty(ext)) sb.Append("&collapse=digest");
+            if (noAssets)
+                sb.Append("&filter=!original:.*\\.(?:css|js|png|jpg|jpeg|gif|svg|ico|webp|woff2?|ttf|eot|map|mp4|webm|mp3|ogg|wav)(?:\\?.*)?$");
+            if (!string.IsNullOrEmpty(urlInclude))
+            {
+                var safe = UrlRegexSafe(urlInclude);
+                if (safe.Length > 0) sb.Append("&filter=original:(?i).*").Append(safe).Append(".*");
+            }
+            if (!string.IsNullOrEmpty(urlExclude))
+            {
+                var safe = UrlRegexSafe(urlExclude);
+                if (safe.Length > 0) sb.Append("&filter=!original:(?i).*").Append(safe).Append(".*");
+            }
+        }
+
+        static string UrlRegexSafe(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            var sb = new StringBuilder();
+            foreach (var ch in s.Trim())
+            {
+                if (char.IsLetterOrDigit(ch) || ch == '.' || ch == '-' || ch == '_' || ch == '/') sb.Append(ch);
+                else if (ch == ' ' || ch == '%') sb.Append(".*");
+            }
+            return sb.ToString();
+        }
+
+        public async Task<List<Snapshot>> ListAsync(string url, string from, string to, string status, string mime, bool collapse, int limit, bool reverse = false, string collapseMode = null, string ext = null,
+            string matchType = null, string urlInclude = null, string urlExclude = null, string per = null, bool noAssets = false)
         {
             var sb = new StringBuilder("https://web.archive.org/cdx/search/cdx?url=");
             sb.Append(Uri.EscapeDataString(url));
@@ -1802,11 +1846,12 @@ namespace ShiDang
             if (!string.IsNullOrEmpty(status)) sb.Append("&filter=statuscode:").Append(status);
             if (!string.IsNullOrEmpty(mime))
             {
-                var rx = mime == "image/" || mime == "image/*" ? "image/.*" : mime;
+                var rx = mime;
+                if (rx.EndsWith("/*")) rx = rx.Substring(0, rx.Length - 1) + ".*";
+                else if (rx.EndsWith("/")) rx += ".*";
                 sb.Append("&filter=mimetype:").Append(rx);
             }
-            if (!string.IsNullOrEmpty(collapseMode)) sb.Append("&collapse=").Append(Uri.EscapeDataString(collapseMode));
-            else if (collapse && string.IsNullOrEmpty(ext)) sb.Append("&collapse=digest");
+            AppendCdxFilters(sb, matchType, urlInclude, urlExclude, per, noAssets, collapse, collapseMode, ext);
             if (!string.IsNullOrEmpty(ext))
             {
                 var safe = new string(ext.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
@@ -1838,7 +1883,8 @@ namespace ShiDang
             return res;
         }
 
-        public async Task<SnapshotPage> ListPageAsync(string url, string from, string to, string status, string mime, bool collapse, int limit, bool reverse, string collapseMode, string ext, string resumeKey)
+        public async Task<SnapshotPage> ListPageAsync(string url, string from, string to, string status, string mime, bool collapse, int limit, bool reverse, string collapseMode, string ext, string resumeKey,
+            string matchType = null, string urlInclude = null, string urlExclude = null, string per = null, bool noAssets = false)
         {
             var page = new SnapshotPage();
             var sb = new StringBuilder("https://web.archive.org/cdx/search/cdx?url=");
@@ -1850,11 +1896,12 @@ namespace ShiDang
             if (!string.IsNullOrEmpty(status)) sb.Append("&filter=statuscode:").Append(status);
             if (!string.IsNullOrEmpty(mime))
             {
-                var rx = mime == "image/" || mime == "image/*" ? "image/.*" : mime;
+                var rx = mime;
+                if (rx.EndsWith("/*")) rx = rx.Substring(0, rx.Length - 1) + ".*";
+                else if (rx.EndsWith("/")) rx += ".*";
                 sb.Append("&filter=mimetype:").Append(rx);
             }
-            if (!string.IsNullOrEmpty(collapseMode)) sb.Append("&collapse=").Append(Uri.EscapeDataString(collapseMode));
-            else if (collapse && string.IsNullOrEmpty(ext)) sb.Append("&collapse=digest");
+            AppendCdxFilters(sb, matchType, urlInclude, urlExclude, per, noAssets, collapse, collapseMode, ext);
             if (!string.IsNullOrEmpty(ext))
             {
                 var safe = new string(ext.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
@@ -3883,6 +3930,11 @@ namespace ShiDang
             var ext = QS(ctx, "ext").Trim().TrimStart('.');
             var resume = QS(ctx, "resume").Trim();
             var reverse = QS(ctx, "reverse", "1") != "0";
+            var match = QS(ctx, "match").Trim().ToLowerInvariant();
+            var kw = QS(ctx, "kw").Trim();
+            var xkw = QS(ctx, "xkw").Trim();
+            var per = QS(ctx, "per").Trim().ToLowerInvariant();
+            var noAssets = QS(ctx, "noassets", "0") == "1";
             int limit = Math.Max(1, Math.Min(1000, QI(ctx, "limit", 200)));
 
             var sw = Stopwatch.StartNew();
@@ -3898,7 +3950,7 @@ namespace ShiDang
                 {
                     try
                     {
-                        var page = await _wb.ListPageAsync(url, from, to, status, mime, collapse, limit, reverse, dedupe, ext, resume).ConfigureAwait(false);
+                        var page = await _wb.ListPageAsync(url, from, to, status, mime, collapse, limit, reverse, dedupe, ext, resume, match, kw, xkw, per, noAssets).ConfigureAwait(false);
                         snaps = page.Items;
                         resumeKey = page.ResumeKey;
                     }
@@ -3907,7 +3959,7 @@ namespace ShiDang
                         Log.Warn("CDX 去重查询失败，降级为本地去重：" + ex.Message);
                         degraded = true;
                         degradedNote = "CDX 按 URL 去重超时，已降级为快速查询 + 本地去重；结果可能不全，可用扩展名过滤或缩小目录范围提高准确性";
-                        var fast = await _wb.ListAsync(url, from, to, status, mime, false, Math.Min(1000, limit * 3), reverse, null, ext).ConfigureAwait(false);
+                        var fast = await _wb.ListAsync(url, from, to, status, mime, false, Math.Min(1000, limit * 3), reverse, null, ext, match, kw, xkw, per, noAssets).ConfigureAwait(false);
                         var seen = new HashSet<string>(StringComparer.Ordinal);
                         var deduped = new List<Snapshot>();
                         foreach (var s in fast)
@@ -3922,7 +3974,7 @@ namespace ShiDang
                 else
                 {
                     // 普通快照也走带游标的接口：首屏 10 条，下滑用 resumeKey 续取
-                    var pg = await _wb.ListPageAsync(url, from, to, status, mime, collapse, limit, reverse, dedupe, ext, resume).ConfigureAwait(false);
+                    var pg = await _wb.ListPageAsync(url, from, to, status, mime, collapse, limit, reverse, dedupe, ext, resume, match, kw, xkw, per, noAssets).ConfigureAwait(false);
                     snaps = pg.Items;
                     resumeKey = pg.ResumeKey;
                 }
