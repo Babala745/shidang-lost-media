@@ -102,6 +102,8 @@ input.num:focus{outline:0;border-color:var(--accent)}
 .fin:focus{border-color:var(--accent)}
 .adv{display:none;gap:8px;align-items:center;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line3)}
 .adv.open{display:flex}
+.tb-filters{background:var(--panel2);border:1px solid var(--line3);border-radius:4px;padding:5px 8px;gap:6px 10px}
+.tb-filters .lbl{font-weight:600;color:var(--ink2)}
 .count{margin-left:auto;font:11.5px var(--mono);color:var(--muted);white-space:nowrap}
 
 /* ---------- body ---------- */
@@ -568,14 +570,14 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
     <label class="chk" title="按目录前缀查询，包含该地址下的子页面"><input type="checkbox" id="wbPrefix"> 包含子页面</label>
     <label class="chk" title="按 URL 去重，列出该站被归档的页面与文件"><input type="checkbox" id="wbSite"> 站点文件清单</label>
     <input class="fin" id="wbExt" placeholder="扩展名 mp3" style="width:86px" title="只显示以此扩展名结尾的 URL，例如 mp3、pdf、jpg">
-    <button class="btn btn-quiet" id="wbMore" title="更多筛选：状态、类型、去重、排序">更多 ▾</button>
+    <button class="btn btn-quiet" id="wbMore" title="显示/收起全部筛选条件">收起筛选 ▴</button>
     <button class="btn btn-quiet" id="wbWatch" title="监视此站的新快照">监视</button>
     <button class="btn btn-quiet" id="wbSaveNow" title="把当前网址提交给 Wayback 的 Save Page Now，立即抓取一份新存档">立即存档</button>
     <span class="sep"></span>
     <button class="btn btn-quiet" id="wbExport" disabled>导出 CSV</button>
     <button class="btn" id="wbDiff" disabled>比对所选</button>
   </div>
-  <div class="tb-row" id="waybackMore" style="display:none">
+  <div class="tb-row tb-filters" id="waybackMore">
     <span class="lbl">状态</span>
     <select class="mini" id="wbStatus">
       <option value="">全部</option><option value="2..">2xx 成功</option><option value="200">200</option><option value="301">301</option>
@@ -590,23 +592,26 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
       <option value="text/css">text/css</option><option value="application/javascript">application/javascript</option>
       <option value="application/zip">application/zip</option>
     </select>
+    <span class="sep"></span>
     <label class="chk"><input type="checkbox" id="wbCollapse" checked> 按内容去重</label>
     <span class="lbl">合并</span>
     <select class="mini" id="wbPer" title="按时间合并：每天 / 每月 / 每年只留第一条">
       <option value="">不合并</option><option value="day">每天一条</option><option value="month">每月一条</option><option value="year">每年一条</option>
     </select>
+    <span class="sep"></span>
     <label class="chk" title="排除图片、脚本、样式、字体、音视频等静态资源"><input type="checkbox" id="wbNoAssets"> 排除静态资源</label>
     <span class="lbl">匹配</span>
     <select class="mini" id="wbMatch" title="CDX 匹配方式：前缀 / 主机 / 整个域名 / 精确">
       <option value="">默认</option><option value="prefix">前缀</option><option value="host">主机</option><option value="domain">整个域名</option><option value="exact">精确</option>
     </select>
+    <span class="sep"></span>
     <input class="fin" id="wbKw" placeholder="URL 含…" style="width:92px" title="URL 必须包含的关键词">
     <input class="fin" id="wbXkw" placeholder="URL 排除…" style="width:92px" title="URL 中要排除的关键词">
     <label class="chk" title="只显示摘要（digest）跟上一条不同的快照，即页面确实变过的版本"><input type="checkbox" id="wbChanged"> 只看有变化</label>
     <label class="chk"><input type="checkbox" id="wbRev" checked> 最新优先</label>
   </div>
 
-  <div class="adv" id="adv">
+  <div class="adv open" id="adv">
     <span class="lbl">预设</span><button class="btn btn-quiet" data-preset="title">标题</button><button class="btn btn-quiet" data-preset="creator">作者</button><button class="btn btn-quiet" data-preset="exact">精确</button>
     <span class="lbl">标题</span><input class="fin" id="fTitle" placeholder="标题包含">
     <span class="lbl">创建者</span><input class="fin" id="fCreator" placeholder="作者 / 机构">
@@ -1771,7 +1776,7 @@ function runWb(more){
   var wbKw=($("wbKw")&&$("wbKw").value||"").trim();if(wbKw)p.kw=wbKw;
   var wbXkw=($("wbXkw")&&$("wbXkw").value||"").trim();if(wbXkw)p.xkw=wbXkw;
   if(site)p.dedupe="urlkey";
-  if(site){var ext=($("wbExt").value||"").trim().replace(/^\./,"");if(ext)p.ext=ext;}
+  var ext=($("wbExt").value||"").trim().replace(/^\./,"");if(ext)p.ext=ext;
   if(!more){S.hasMore=false;}
   if(site){
     if(!more){S.siteResume="";S.siteLimit=10;S.siteSel={};}
@@ -2083,11 +2088,11 @@ function setMode(m){
   Array.prototype.forEach.call($("modeTabs").children,function(b){b.setAttribute("aria-selected",b.dataset.mode===m?"true":"false");});
   $("archiveBar").style.display=m==="archive"?"":"none";
   $("waybackBar").style.display=m==="wayback"?"":"none";
-  $("waybackMore").style.display="none";
-  $("wbMore").textContent="更多 ▾";
+  $("waybackMore").style.display="";
+  $("wbMore").textContent="收起筛选 ▴";
   $("btnAi").style.display=m==="archive"?"":"none";
   $("btnFilters").style.display=m==="archive"?"":"none";
-  if(m!=="archive")$("adv").classList.remove("open");
+  if(m==="archive")$("adv").classList.add("open"); else $("adv").classList.remove("open");
   $("btnSearch").textContent=m==="wayback"?"查询":"检索";
   $("side").classList.remove("hidden");
   if(m==="wayback")$("side").innerHTML="";
@@ -2137,12 +2142,11 @@ document.addEventListener("change",function(e){
 });
 $("wbMore").onclick=function(){
   var m=$("waybackMore");
-  var open=m.style.display!=="none";
-  m.style.display=open?"none":"";
-  this.textContent=open?"更多 ▾":"更多 ▴";
+  var hidden=m.style.display==="none";
+  m.style.display=hidden?"":"none";
+  this.textContent=hidden?"收起筛选 ▴":"更多筛选 ▾";
 };
-$("wbSite").onchange=function(){$("wbExt").style.display=this.checked?"":"none";};
-$("wbExt").style.display=$("wbSite").checked?"":"none";
+$("wbExt").style.display="";
 $("wbWatch").onclick=function(){
   var url=S.wbUrl||S.q;
   if(!url){toast("先查询一个站点");return;}
