@@ -570,6 +570,7 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
     <input class="fin" id="wbExt" placeholder="扩展名 mp3" style="width:86px" title="只显示以此扩展名结尾的 URL，例如 mp3、pdf、jpg">
     <button class="btn btn-quiet" id="wbMore" title="更多筛选：状态、类型、去重、排序">更多 ▾</button>
     <button class="btn btn-quiet" id="wbWatch" title="监视此站的新快照">监视</button>
+    <button class="btn btn-quiet" id="wbSaveNow" title="把当前网址提交给 Wayback 的 Save Page Now，立即抓取一份新存档">立即存档</button>
     <span class="sep"></span>
     <button class="btn btn-quiet" id="wbExport" disabled>导出 CSV</button>
     <button class="btn" id="wbDiff" disabled>比对所选</button>
@@ -587,6 +588,7 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
       <option value="image/">image/*</option><option value="application/pdf">application/pdf</option>
     </select>
     <label class="chk"><input type="checkbox" id="wbCollapse" checked> 按内容去重</label>
+    <label class="chk" title="只显示摘要（digest）跟上一条不同的快照，即页面确实变过的版本"><input type="checkbox" id="wbChanged"> 只看有变化</label>
     <label class="chk"><input type="checkbox" id="wbRev" checked> 最新优先</label>
   </div>
 
@@ -1744,7 +1746,7 @@ function runWb(more){
   if(site||$("wbPrefix").checked)if(!site)wu=wu.replace(/\/+$/,"")+"/*";
   if(site&&wu.indexOf("*")<0)wu=wu.replace(/\/+$/,"")+"/*";
   var p={url:wu,from:$("wbFrom").value,to:$("wbTo").value,status:$("wbStatus").value,
-    mime:$("wbMime").value,collapse:$("wbCollapse").checked?"1":"0",
+    mime:$("wbMime").value,collapse:($("wbCollapse").checked&&!$("wbChanged").checked)?"1":"0",
     reverse:site?"0":($("wbRev").checked?"1":"0"),limit:10};
   if(site)p.dedupe="urlkey";
   if(site){var ext=($("wbExt").value||"").trim().replace(/^\./,"");if(ext)p.ext=ext;}
@@ -1870,7 +1872,7 @@ function renderWb(d){
 
   var strip='<div class="wbstrip"><div class="wbmeta">'
     +'<span>快照 <b>'+snaps.length+'</b></span>'
-    +'<span>区间 <b>'+esc((first||"").substring(0,7))+'</b> — <b>'+esc((last||"").substring(0,7))+'</b></span>'
+    +'<span>区间 <a href="'+esc(snaps[0].url)+'" target="_blank" rel="noopener" title="打开最新快照"><b>'+esc((first||"").substring(0,7))+'</b></a> — <a href="'+esc(snaps[snaps.length-1].url)+'" target="_blank" rel="noopener" title="打开最早快照"><b>'+esc((last||"").substring(0,7))+'</b></a></span>'
     +'<span>内容变化 <b>'+changes+'</b> 次</span>'
     +(d.degraded?'<span style="color:var(--warn)" title="'+esc(d.note||"")+'">已降级查询</span>':"")
     +(d.nearest?('<span>最近可用 <b>'+esc(d.nearest.date)+'</b> <a href="'+esc(d.nearest.url)+'" target="_blank" rel="noopener">打开</a></span>'):"")
@@ -1878,10 +1880,12 @@ function renderWb(d){
     +'</div>'+(yearKeys.length>1?('<div class="density">'+bars+'</div>'):'')+'</div>';
 
   var rows="",cur=null;
+  var onlyChanged=!!($("wbChanged")&&$("wbChanged").checked);
   snaps.forEach(function(s,i){
     var y=(s.date||"").substring(0,4);
-    if(y!==cur){cur=y;rows+='<tr class="yearrow"><td colspan="7">'+y+'</td></tr>';}
     var same=i>0&&s.digest&&snaps[i-1].digest===s.digest;
+    if(onlyChanged&&same)return;
+    if(y!==cur){cur=y;rows+='<tr class="yearrow"><td colspan="7">'+y+'</td></tr>';}
     rows+='<tr data-i="'+i+'">'
       +'<td style="width:26px"><input type="checkbox" data-sel="'+i+'"></td>'
       +'<td class="mono" style="width:138px">'+(i===0?'<span class="st neutral">最新</span> ':'')+(i===snaps.length-1?'<span class="st neutral">最早</span> ':'')+esc((s.date||"").substring(0,10))+' <span style="color:var(--faint)">'+esc((s.date||"").substring(11))+'</span></td>'
@@ -2100,6 +2104,15 @@ document.addEventListener("keydown",function(e){
 $("channel").onchange=function(){S.channel=this.value;S.page=1;if(S.q)run(S.last==="ai"?"ai":"normal");};
 $("sort").onchange=function(){S.sort=this.value;S.page=1;if(S.q)run(S.last==="ai"?"ai":"normal");};
 $("btnFilters").onclick=function(){$("adv").classList.toggle("open");};
+$("wbSaveNow").onclick=function(){
+  var u=($("q").value||"").trim();
+  if(!u||!/[.\/:]/.test(u)){toast("先输入网址或域名");$("q").focus();return;}
+  if(u.indexOf("://")<0)u="http://"+u;
+  window.open("https://web.archive.org/save/"+u,"_blank","noopener");
+};
+document.addEventListener("change",function(e){
+  if(e.target.id==="wbChanged"&&S.wbData&&!S.wbData.site)renderWb(S.wbData);
+});
 $("wbMore").onclick=function(){
   var m=$("waybackMore");
   var open=m.style.display!=="none";
