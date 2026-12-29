@@ -2165,6 +2165,20 @@ namespace ShiDang
         public int YearTo { get; set; }
     }
 
+    internal class WaybackAiPlan
+    {
+        public string Interpretation { get; set; }
+        public List<string> Targets { get; set; }
+        public string From { get; set; }
+        public string To { get; set; }
+        public string Status { get; set; }
+        public string Mime { get; set; }
+        public string Match { get; set; }
+        public string Per { get; set; }
+        public string Kw { get; set; }
+        public string Xkw { get; set; }
+    }
+
     // OpenAI 兼容地址拼接：支持 .../v1、.../api/v3 这类版本根，以及直接粘完整的 /chat/completions
     internal static class AiUrl
     {
@@ -2434,6 +2448,70 @@ namespace ShiDang
             return plan;
         }
 
+        // Wayback（CDX）查询规划：把一句中文描述拆成 网址/年份/筛选条件
+        public async Task<WaybackAiPlan> PlanWaybackAsync(string question, CancellationToken ct)
+        {
+            const string sys =
+                "你是 Wayback Machine（互联网档案馆网页时光机）的查询规划器。用户用中文描述想找的网站/页面或年份，你要把它拆成 Wayback CDX 的查询参数。\n" +
+                "只输出 JSON，不要解释、不要代码块：\n" +
+                "{\"interpretation\":\"一句中文概括\",\"targets\":[\"example.com\"],\"from\":\"2005\",\"to\":\"2008\",\"status\":\"\",\"mime\":\"\",\"match\":\"domain\",\"per\":\"\",\"kw\":\"\",\"xkw\":\"\"}\n" +
+                "规则：\n" +
+                "1) targets 是 1-3 个最可能的站点域名或网址（不带 http:// 也可以），按可能性从高到低；用户只给网站名字时，给出最有把握的域名（例如 网易→163.com，新浪→sina.com.cn，B站→bilibili.com）。\n" +
+                "2) from/to 是 4 位年份或 YYYYMMDD，未知填空字符串。\n" +
+                "3) status 只能是空、2..、200、301、302、403、404、503 之一；mime 只能是空、text/html、image/、application/pdf、audio/、video/、text/css、application/javascript、application/zip 之一。\n" +
+                "4) match 只能是空、exact、prefix、host、domain 之一；per 只能是空、day、month、year 之一（用户想看按年/按月概览时填）。\n" +
+                "5) kw/xkw 是 URL 必须包含/必须排除的关键词，没有就填空。\n" +
+                "6) 不要编造用户没提的筛选；不确定就留空。";
+
+            var raw = await ChatAsync(sys, Text.Clip(question, 400), false, null, ct).ConfigureAwait(false);
+            var plan = new WaybackAiPlan { Interpretation = "", Targets = new List<string>(), From = "", To = "", Status = "", Mime = "", Match = "", Per = "", Kw = "", Xkw = "" };
+            var json = ExtractJson(raw, '{', '}');
+            if (json == null) return plan;
+            var d = Json.Obj(json);
+            if (d == null) return plan;
+            plan.Interpretation = Json.S(d, "interpretation");
+            var ts = Json.A(d, "targets");
+            if (ts != null)
+                foreach (var t in ts)
+                {
+                    var s = (Convert.ToString(t) ?? "").Trim();
+                    if (s.Length == 0 || s.Length > 300 || s.IndexOf(' ') >= 0) continue;
+                    if (!plan.Targets.Contains(s, StringComparer.OrdinalIgnoreCase)) plan.Targets.Add(s);
+                    if (plan.Targets.Count >= 3) break;
+                }
+            plan.From = CleanDateStr(Json.S(d, "from"));
+            plan.To = CleanDateStr(Json.S(d, "to"));
+            var st = Json.S(d, "status");
+            plan.Status = (st == "2.." || st == "200" || st == "301" || st == "302" || st == "403" || st == "404" || st == "503") ? st : "";
+            var mime = Json.S(d, "mime");
+            plan.Mime = (mime == "text/html" || mime == "image/" || mime == "application/pdf" || mime == "audio/" || mime == "video/" || mime == "text/css" || mime == "application/javascript" || mime == "application/zip") ? mime : "";
+            var match = Json.S(d, "match").ToLowerInvariant();
+            plan.Match = (match == "exact" || match == "prefix" || match == "host" || match == "domain") ? match : "";
+            var per = Json.S(d, "per").ToLowerInvariant();
+            plan.Per = (per == "day" || per == "month" || per == "year") ? per : "";
+            plan.Kw = CleanKw(Json.S(d, "kw"));
+            plan.Xkw = CleanKw(Json.S(d, "xkw"));
+            return plan;
+        }
+
+        static string CleanDateStr(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            var sb = new StringBuilder();
+            foreach (var ch in s.Trim()) if (ch >= '0' && ch <= '9') sb.Append(ch);
+            var v = sb.ToString();
+            if (v.Length != 4 && v.Length != 8) return "";
+            return v;
+        }
+
+        static string CleanKw(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            var v = s.Trim();
+            if (v.Length > 40) v = v.Substring(0, 40);
+            return v;
+        }
+
         public async Task<Dictionary<string, double>> RerankAsync(string question, List<Hit> hits, CancellationToken ct)
         {
             var sb = new StringBuilder();
@@ -2690,6 +2768,7 @@ namespace ShiDang
                 }
                 if (path == "/api/ai" || path == "/api/search" || path == "/api/item" || path == "/api/related"
                     || path == "/api/sites" || path == "/api/wayback" || path == "/api/wayback/diff" || path == "/api/update/check"
+                    || path == "/api/wayback/plan"
                     || path == "/api/snapshot"
                     || path == "/api/config" || path == "/api/watch" || path == "/api/cases" || path == "/api/library"
                     || path == "/api/expand" || path == "/api/meta")
@@ -2787,6 +2866,8 @@ namespace ShiDang
                 case "/api/download": await HandleDownload(ctx).ConfigureAwait(false); break;
                 case "/api/snapshot": await HandleSnapshotDownload(ctx).ConfigureAwait(false); break;
                 case "/api/wayback/diff": await HandleWaybackDiff(ctx).ConfigureAwait(false); break;
+                case "/api/wayback/plan": await HandleWaybackPlan(ctx).ConfigureAwait(false); break;
+                case "/api/wayback/analyze": await HandleWaybackAnalyze(ctx).ConfigureAwait(false); break;
                 case "/api/update/check": await HandleUpdateCheck(ctx).ConfigureAwait(false); break;
                 case "/api/update/install": await HandleUpdateInstall(ctx).ConfigureAwait(false); break;
                 case "/api/open-data": HandleOpenData(ctx); break;
@@ -4169,6 +4250,80 @@ namespace ShiDang
                     if (changed > 0) Log.Info("哨兵：" + changed + " 个站点有新快照");
                 }
                 catch (Exception ex) { Log.Warn("哨兵自动检查失败：" + ex.Message); }
+            }
+        }
+
+        // Wayback AI 规划：一句中文描述 → 网址/年份/筛选条件
+        async Task HandleWaybackPlan(HttpListenerContext ctx)
+        {
+            var q = QS(ctx, "q").Trim();
+            if (q.Length == 0) { SendJson(ctx, new { ok = false, message = "empty_query" }, 400); return; }
+            var ai = BuildAi();
+            if (!ai.Ready) { SendJson(ctx, new { ok = false, message = "尚未配置 AI 接口" }, 400); return; }
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20)))
+                {
+                    var plan = await ai.PlanWaybackAsync(q, cts.Token).ConfigureAwait(false);
+                    if (plan == null || (plan.Targets.Count == 0 && string.IsNullOrEmpty(plan.Interpretation)))
+                    {
+                        var msg = string.IsNullOrEmpty(ai.LastError) ? "AI 没有返回可用结果" : ("AI 调用失败：" + ai.LastError);
+                        SendJson(ctx, new { ok = false, message = msg }, 502);
+                        return;
+                    }
+                    SendJson(ctx, new
+                    {
+                        ok = true,
+                        interpretation = plan.Interpretation,
+                        targets = plan.Targets,
+                        from = plan.From,
+                        to = plan.To,
+                        status = plan.Status,
+                        mime = plan.Mime,
+                        match = plan.Match,
+                        per = plan.Per,
+                        kw = plan.Kw,
+                        xkw = plan.Xkw,
+                        elapsedMs = sw.ElapsedMilliseconds
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("Wayback AI 规划失败：" + ex.Message);
+                SendJson(ctx, new { ok = false, message = ex.Message }, 502);
+            }
+        }
+
+        // Wayback AI 分析：根据快照统计给 2-4 句中文概述
+        async Task HandleWaybackAnalyze(HttpListenerContext ctx)
+        {
+            try
+            {
+                var d = Json.Obj(Body(ctx)) ?? new Dictionary<string, object>();
+                var summary = Json.S(d, "summary").Trim();
+                if (summary.Length == 0) { SendJson(ctx, new { ok = false, message = "没有可分析的数据" }, 400); return; }
+                var ai = BuildAi();
+                if (!ai.Ready) { SendJson(ctx, new { ok = false, message = "尚未配置 AI 接口" }, 400); return; }
+                using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25)))
+                {
+                    var text = await ai.ChatAsync(
+                        "你是 Wayback Machine 快照分析助手。根据给定的站点快照统计，用中文 2-4 句话说清楚：抓取时间跨度、活跃年份、内容变化频繁的时期、异常状态（4xx/5xx）出现的时间；不要编造数据之外的内容，不要输出 Markdown 标题。",
+                        Text.Clip(summary, 1500), false, null, cts.Token).ConfigureAwait(false);
+                    if (string.IsNullOrWhiteSpace(text))
+                    {
+                        var msg = string.IsNullOrEmpty(ai.LastError) ? "AI 没有返回内容" : ("AI 调用失败：" + ai.LastError);
+                        SendJson(ctx, new { ok = false, message = msg }, 502);
+                        return;
+                    }
+                    SendJson(ctx, new { ok = true, text = text.Trim() });
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("Wayback AI 分析失败：" + ex.Message);
+                SendJson(ctx, new { ok = false, message = ex.Message }, 502);
             }
         }
 

@@ -573,6 +573,8 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
     <button class="btn btn-quiet" id="wbMore" title="显示/收起全部筛选条件">收起筛选 ▴</button>
     <button class="btn btn-quiet" id="wbWatch" title="监视此站的新快照">监视</button>
     <button class="btn btn-quiet" id="wbSaveNow" title="把当前网址提交给 Wayback 的 Save Page Now，立即抓取一份新存档">立即存档</button>
+    <button class="btn btn-quiet" id="wbAi" title="用一句话描述想找的网站或年份，AI 拆成 Wayback 查询条件">AI 解析</button>
+    <button class="btn btn-quiet" id="wbAiSum" title="用 AI 概括当前快照列表的时间跨度、变化和异常">AI 分析</button>
     <span class="sep"></span>
     <button class="btn btn-quiet" id="wbExport" disabled>导出 CSV</button>
     <button class="btn" id="wbDiff" disabled>比对所选</button>
@@ -1755,6 +1757,8 @@ function runWb(more){
   log("CDX "+S.q);
   ctrl=window.AbortController?new AbortController():null;
   try{
+  if(!more&&!S.keepWbAi){S.wbAi=null;S.wbAiSum=null;}
+  S.keepWbAi=false;
   $("aiPane").innerHTML="";
   setStatus('<span class="dot"></span>'+(more?'加载更多…':'查询 CDX 索引…'));
   var site=$("wbSite").checked;
@@ -1872,6 +1876,7 @@ function renderWb(d){
   var snaps=d.snapshots||[];S.wb={snaps:snaps,sel:[],nearest:d.nearest};
   S.wbUrl=d.url;
   thumbPanel(hostOf(d.url), snaps.length?snaps[0].url:"", snaps.length);
+  if(S.wbAi||S.wbAiSum)renderWbAiPane();
   $("wbDiff").disabled=true;$("wbExport").disabled=!snaps.length;
   $("countChip").textContent=snaps.length+(isEn()?" snapshots":" 个快照");
   log("← "+snaps.length+" 个快照 · "+d.url,"ok");
@@ -2136,6 +2141,76 @@ $("wbSaveNow").onclick=function(){
   if(!u||!/[.\/:]/.test(u)){toast("先输入网址或域名");$("q").focus();return;}
   if(u.indexOf("://")<0)u="http://"+u;
   window.open("https://web.archive.org/save/"+u,"_blank","noopener");
+};
+function renderWbAiPane(){
+  var a=S.wbAi,s=S.wbAiSum;
+  if(!a&&!s)return;
+  var h='<div class="aipane"><div class="aihead"><b>AI</b><span style="font:10.5px var(--mono);color:var(--faint)">Wayback</span></div>';
+  if(a){
+    if(a.interpretation)h+='<div class="aiinterp">理解为 <b>'+esc(a.interpretation)+'</b></div>';
+    if(a.targets&&a.targets.length)h+='<div class="aiqueries">'+a.targets.map(function(t){return '<button class="qchip" data-wbtarget="'+esc(t)+'">'+esc(t)+'</button>';}).join("")+'</div>';
+    if(a.filters)h+='<div style="font:11px var(--mono);color:var(--muted);margin:2px 0 4px">已套用：'+esc(a.filters)+'</div>';
+  }
+  if(s)h+='<div class="aibody" style="white-space:pre-wrap">'+esc(s)+'</div>';
+  h+='</div>';
+  $("aiPane").innerHTML=h;
+}
+document.addEventListener("click",function(e){
+  var b=e.target.closest("[data-wbtarget]");if(!b)return;
+  var t=b.getAttribute("data-wbtarget");
+  $("q").value=t;S.q=t;MODEQ[S.mode]=t;S.keepWbAi=true;runWb();
+});
+$("wbAi").onclick=function(){
+  if(!S.aiOk){toast("尚未配置 AI 接口",true);openDlg();return;}
+  var text=($("q").value||"").trim();
+  if(!text){toast("先输入一句描述，例如：2005 年左右的网易首页");$("q").focus();return;}
+  var btn=this,old=btn.textContent;btn.disabled=true;btn.textContent="解析中…";
+  api("/api/wayback/plan?q="+encodeURIComponent(text)).then(function(d){
+    btn.disabled=false;btn.textContent=old;
+    if(!d||!d.ok){toast((d&&d.message)||"AI 解析失败",true);return;}
+    $("wbFrom").value=d.from||"";$("wbTo").value=d.to||"";
+    $("wbStatus").value=d.status||"";$("wbMime").value=d.mime||"";
+    $("wbMatch").value=d.match||"";$("wbPer").value=d.per||"";
+    $("wbKw").value=d.kw||"";$("wbXkw").value=d.xkw||"";
+    var fl=[];
+    if(d.from||d.to)fl.push("年份 "+(d.from||"…")+"–"+(d.to||"…"));
+    if(d.status)fl.push("状态 "+d.status);
+    if(d.mime)fl.push("类型 "+d.mime);
+    if(d.match)fl.push("匹配 "+d.match);
+    if(d.per)fl.push("合并 "+d.per);
+    if(d.kw)fl.push("URL 含 "+d.kw);
+    if(d.xkw)fl.push("URL 排除 "+d.xkw);
+    S.wbAi={interpretation:d.interpretation||"",targets:d.targets||[],filters:fl.join(" · ")};
+    var t=(d.targets&&d.targets.length)?d.targets[0]:"";
+    if(t){$("q").value=t;S.q=t;MODEQ[S.mode]=t;S.keepWbAi=true;runWb();}
+    else{renderWbAiPane();toast("AI 没有给出具体网址，可手动输入域名");}
+  }).catch(function(err){btn.disabled=false;btn.textContent=old;toast("AI 解析失败："+err.message,true);});
+};
+$("wbAiSum").onclick=function(){
+  if(!S.aiOk){toast("尚未配置 AI 接口",true);openDlg();return;}
+  var snaps=(S.wb&&S.wb.snaps)||[];
+  if(!snaps.length){toast("先查询一组快照");return;}
+  var st={},mt={},changes=0,prev=null;
+  snaps.forEach(function(s){
+    st[s.status||"?"]=(st[s.status||"?"]||0)+1;
+    mt[s.mime||"?"]=(mt[s.mime||"?"]||0)+1;
+    if(s.digest&&prev&&s.digest!==prev)changes++;
+    if(s.digest)prev=s.digest;
+  });
+  var lines=["站点: "+(S.wbUrl||S.q),"已加载快照: "+snaps.length+" 条",
+    "时间范围: "+((snaps[snaps.length-1].date||"").substring(0,10))+" ~ "+((snaps[0].date||"").substring(0,10)),
+    "状态分布: "+Object.keys(st).map(function(k){return k+"×"+st[k];}).join(", "),
+    "类型分布: "+Object.keys(mt).map(function(k){return k+"×"+mt[k];}).join(", "),
+    "内容变化次数: "+changes,
+    "最近快照: "+((snaps[0].date||"")+" "+(snaps[0].original||""))];
+  var btn=this,old=btn.textContent;btn.disabled=true;btn.textContent="分析中…";
+  api("/api/wayback/analyze",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({summary:lines.join("\n")})})
+    .then(function(d){
+      btn.disabled=false;btn.textContent=old;
+      if(!d||!d.ok){toast((d&&d.message)||"AI 分析失败",true);return;}
+      S.wbAiSum=d.text;renderWbAiPane();
+    })
+    .catch(function(err){btn.disabled=false;btn.textContent=old;toast("AI 分析失败："+err.message,true);});
 };
 document.addEventListener("change",function(e){
   if(e.target.id==="wbChanged"&&S.wbData&&!S.wbData.site)renderWb(S.wbData);
