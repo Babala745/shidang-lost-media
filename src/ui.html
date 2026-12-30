@@ -190,6 +190,8 @@ html[data-theme="dark"] .tag.cross{border-color:#5e4d29;color:#d3b271;background
 .thumb.noimg img,.thumb-big.noimg img{display:none}
 a.cellurl{color:var(--ink2);display:block;overflow:hidden;text-overflow:ellipsis}
 a.cellurl:hover{color:var(--accent);text-decoration:underline}
+.dlmark{display:inline-block;margin-right:6px;padding:0 4px;border:1px solid var(--accent);border-radius:3px;font:10px var(--mono);color:var(--accent);text-decoration:none;vertical-align:1px}
+.dlmark:hover{background:var(--accent);color:#fff}
 .starbtn{border:0;background:none;cursor:pointer;color:var(--faint);padding:0 2px;font-size:13px;line-height:1}
 .starbtn[aria-pressed="true"]{color:#b08a35}
 html[data-theme="dark"] .starbtn[aria-pressed="true"]{color:#d6b25e}
@@ -1871,6 +1873,20 @@ function wireMore(){
     if(r.top<=h+240)runWb(true);
   },{passive:true,capture:true});
 }
+// 可直接下载的文件后缀（html/php 等网页不算）
+var DL_FILE_EXTS={pdf:1,doc:1,docx:1,xls:1,xlsx:1,ppt:1,pptx:1,txt:1,rtf:1,csv:1,epub:1,mobi:1,
+  mp3:1,wav:1,flac:1,ogg:1,m4a:1,mid:1,midi:1,ape:1,wma:1,
+  mp4:1,webm:1,avi:1,mov:1,flv:1,wmv:1,mpg:1,mkv:1,m4v:1,
+  jpg:1,jpeg:1,png:1,gif:1,bmp:1,svg:1,webp:1,ico:1,tif:1,tiff:1,
+  zip:1,rar:1,'7z':1,tar:1,gz:1,bz2:1,iso:1,apk:1,exe:1,msi:1,swf:1,jar:1};
+function fileExtOf(u){
+  var p=String(u||"").split("#")[0].split("?")[0];
+  var seg=p.substring(p.lastIndexOf("/")+1);
+  var i=seg.lastIndexOf(".");
+  if(i<0)return "";
+  var e=seg.substring(i+1).toLowerCase();
+  return e&&DL_FILE_EXTS[e]?e:"";
+}
 function hostOf(u){
   try{
     var s=String(u||"").trim();
@@ -1956,6 +1972,7 @@ function renderWb(d){
     var y=(s.date||"").substring(0,4);
     var same=i>0&&s.digest&&snaps[i-1].digest===s.digest;
     if(onlyChanged&&same)return;
+    var fe=fileExtOf(s.original);
     if(y!==cur){cur=y;rows+='<tr class="yearrow"><td colspan="7">'+y+'</td></tr>';}
     rows+='<tr data-i="'+i+'">'
       +'<td style="width:26px"><input type="checkbox" data-sel="'+i+'"></td>'
@@ -1964,7 +1981,8 @@ function renderWb(d){
       +'<td class="mono" style="width:96px;color:var(--muted)">'+esc(s.mime||"—")+'</td>'
       +'<td class="mono" style="width:70px;text-align:right;color:var(--muted)">'+(s.length?kb(s.length):"—")+'</td>'
       +'<td class="mono" style="color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a class="cellurl mono" href="'+esc(s.url)+'" target="_blank" rel="noopener" title="打开此快照：'+esc(s.original)+'">'+esc(s.original)+'</a></td>'
-      +'<td style="width:162px;text-align:right;white-space:nowrap">'+(same?'<span class="st neutral">未变化</span> ':'')
+      +'<td style="width:198px;text-align:right;white-space:nowrap">'+(same?'<span class="st neutral">未变化</span> ':'')
+      +(fe?'<a class="dlmark" href="/api/snapshot?url='+encodeURIComponent(s.raw||s.url)+'" title="检测到 .'+esc(fe)+' 后缀，点击直接下载该文件">⤓ '+esc(fe)+'</a>':'')
       +'<a class="act" href="'+esc(s.url)+'" target="_blank" rel="noopener">打开</a>'
       +'<a class="act" href="'+esc(s.raw)+'" target="_blank" rel="noopener">原始</a>'
       +'<a class="act" href="/api/snapshot?url='+encodeURIComponent(s.raw||s.url)+'" title="下载这份快照的原始 HTML（浏览器下载）">存HTML</a></td></tr>';
@@ -2008,13 +2026,14 @@ function renderSite(d){
   var shown=S.siteFilter?groups[S.siteFilter]||[]:snaps;
   var rows=shown.map(function(s){
     var key=s.raw||s.url;
+    var fe=fileExtOf(s.original);
     return '<tr><td style="width:24px"><input type="checkbox" data-sitefile="'+esc(key)+'" '+(S.siteSel&&S.siteSel[key]?"checked":"")+'></td>'
       +'<td class="mono" style="width:138px">'+esc(s.date||"")+'</td>'
       +'<td style="width:58px"><span class="st '+stc(s.status)+'">'+esc(s.status==="-"?"—":(s.status||"?"))+'</span></td>'
       +'<td class="mono" style="width:94px;color:var(--muted)">'+esc(s.mime||"—")+'</td>'
       +'<td class="mono" style="width:68px;text-align:right;color:var(--muted)">'+(s.length?kb(s.length):"—")+'</td>'
       +'<td class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a class="cellurl mono" href="'+esc(s.url)+'" target="_blank" rel="noopener" title="打开此文件快照：'+esc(s.original)+'">'+esc(s.original)+'</a></td>'
-      +'<td style="width:188px;text-align:right;white-space:nowrap"><a class="act" href="'+esc(s.url)+'" target="_blank" rel="noopener">快照</a>'
+      +'<td style="width:214px;text-align:right;white-space:nowrap">'+(fe&&s.raw?'<a class="dlmark" href="/api/snapshot?url='+encodeURIComponent(s.raw)+'" title="检测到 .'+esc(fe)+' 后缀，点击直接下载该文件">⤓ '+esc(fe)+'</a>':'')+'<a class="act" href="'+esc(s.url)+'" target="_blank" rel="noopener">快照</a>'
       +(s.raw?'<a class="act" href="/api/snapshot?url='+encodeURIComponent(s.raw)+'" title="下载归档的原始文件（浏览器下载）">保存</a>':'')
       +'<button class="act" data-wbtl="'+esc(s.original)+'">时间线</button></td></tr>';
   }).join("");
