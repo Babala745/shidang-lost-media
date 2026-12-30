@@ -569,7 +569,41 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
     <input class="num" id="wbTo" placeholder="2026" maxlength="4">
     <label class="chk" title="按目录前缀查询，包含该地址下的子页面"><input type="checkbox" id="wbPrefix"> 包含子页面</label>
     <label class="chk" title="按 URL 去重，列出该站被归档的页面与文件"><input type="checkbox" id="wbSite"> 站点文件清单</label>
-    <input class="fin" id="wbExt" placeholder="扩展名 mp3" style="width:86px" title="只显示以此扩展名结尾的 URL，例如 mp3、pdf、jpg">
+    <span class="lbl">扩展名</span>
+    <select class="mini" id="wbExtPick" title="常见扩展名；选「自定义…」可手动输入">
+      <option value="">全部</option>
+      <optgroup label="网页">
+        <option value="html">html</option><option value="htm">htm</option><option value="php">php</option>
+        <option value="asp">asp</option><option value="aspx">aspx</option><option value="jsp">jsp</option><option value="shtml">shtml</option>
+      </optgroup>
+      <optgroup label="音频">
+        <option value="mp3">mp3</option><option value="wav">wav</option><option value="flac">flac</option>
+        <option value="ogg">ogg</option><option value="m4a">m4a</option><option value="mid">mid</option><option value="midi">midi</option>
+      </optgroup>
+      <optgroup label="视频">
+        <option value="mp4">mp4</option><option value="webm">webm</option><option value="avi">avi</option>
+        <option value="mov">mov</option><option value="flv">flv</option><option value="wmv">wmv</option><option value="mpg">mpg</option>
+      </optgroup>
+      <optgroup label="图片">
+        <option value="jpg">jpg</option><option value="jpeg">jpeg</option><option value="png">png</option>
+        <option value="gif">gif</option><option value="bmp">bmp</option><option value="svg">svg</option><option value="webp">webp</option>
+      </optgroup>
+      <optgroup label="文档">
+        <option value="pdf">pdf</option><option value="doc">doc</option><option value="docx">docx</option>
+        <option value="xls">xls</option><option value="xlsx">xlsx</option><option value="ppt">ppt</option>
+        <option value="pptx">pptx</option><option value="txt">txt</option><option value="rtf">rtf</option>
+      </optgroup>
+      <optgroup label="压缩 / 程序">
+        <option value="zip">zip</option><option value="rar">rar</option><option value="7z">7z</option>
+        <option value="tar">tar</option><option value="gz">gz</option><option value="exe">exe</option>
+        <option value="msi">msi</option><option value="swf">swf</option><option value="jar">jar</option>
+      </optgroup>
+      <optgroup label="代码 / 数据">
+        <option value="css">css</option><option value="js">js</option><option value="json">json</option><option value="xml">xml</option>
+      </optgroup>
+      <option value="__custom">自定义…</option>
+    </select>
+    <input class="fin" id="wbExt" placeholder="自定义" style="width:72px" title="只显示以此扩展名结尾的 URL，例如 mp3、pdf、jpg">
     <button class="btn btn-quiet" id="wbMore" title="显示/收起全部筛选条件">收起筛选 ▴</button>
     <button class="btn btn-quiet" id="wbWatch" title="监视此站的新快照">监视</button>
     <button class="btn btn-quiet" id="wbSaveNow" title="把当前网址提交给 Wayback 的 Save Page Now，立即抓取一份新存档">立即存档</button>
@@ -2227,6 +2261,17 @@ $("wbMore").onclick=function(){
   this.textContent=hidden?"收起筛选 ▴":"更多筛选 ▾";
 };
 $("wbExt").style.display="";
+$("wbExtPick").onchange=function(){
+  var v=this.value;
+  if(v==="__custom"){$("wbExt").value="";$("wbExt").focus();}
+  else $("wbExt").value=v;
+};
+$("wbExt").addEventListener("input",function(){
+  var v=(this.value||"").trim().replace(/^\./,"").toLowerCase();
+  var sel=$("wbExtPick"),found=false;
+  for(var i=0;i<sel.options.length;i++){if(sel.options[i].value===v){sel.value=v;found=true;break;}}
+  if(!found)sel.value=v?"__custom":"";
+});
 $("wbWatch").onclick=function(){
   var url=S.wbUrl||S.q;
   if(!url){toast("先查询一个站点");return;}
