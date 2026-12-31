@@ -179,20 +179,131 @@ namespace ShiDang
         }
     }
 
+    // 统一的 HttpClient 工厂：Wine/Mono 的 HttpClientHandler 不读系统代理（发送时 Proxy=null），
+    // 通过环境变量显式指定代理；未设置时不碰 Proxy/UseProxy，保持 .NET Framework 在 Windows 上跟随系统代理的原有行为。
+    // 优先级：SHIDANG_PROXY > HTTPS_PROXY > HTTP_PROXY（大小写变体都兼容）。
+    internal static class HttpFactory
+    {
+        static bool _tlsDone;
+        static bool _proxyLogged;
+
+        public static void EnsureTls12()
+        {
+            if (_tlsDone) return;
+            try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { }
+            _tlsDone = true;
+        }
+
+        static string ProxyEnv()
+        {
+            foreach (var name in new[] { "SHIDANG_PROXY", "shidang_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy" })
+            {
+                var v = Environment.GetEnvironmentVariable(name);
+                if (!string.IsNullOrWhiteSpace(v)) return v.Trim();
+            }
+            return "";
+        }
+
+        public static HttpClient Create(TimeSpan timeout, string userAgent = null)
+        {
+            EnsureTls12();
+            var handler = new HttpClientHandler
+            {
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+            };
+            var proxy = ProxyEnv();
+            if (proxy.Length > 0)
+            {
+                try
+                {
+                    var raw = proxy.IndexOf("://", StringComparison.Ordinal) < 0 ? "http://" + proxy : proxy;
+                    Uri pu;
+                    if (Uri.TryCreate(raw, UriKind.Absolute, out pu))
+                    {
+                        handler.Proxy = new WebProxy(pu)
+                        {
+                            BypassProxyOnLocal = true,
+                            BypassList = new[] { "localhost", "127\\.0\\.0\\.1", "\\[::1\\]" }
+                        };
+                        handler.UseProxy = true;
+                        if (!_proxyLogged) { Log.Info("使用代理 " + pu.ToString()); _proxyLogged = true; }
+                    }
+                    else Log.Warn("代理环境变量无法解析，已忽略：" + proxy);
+                }
+                catch (Exception ex) { Log.Warn("设置代理失败，已忽略：" + ex.Message); }
+            }
+            var c = new HttpClient(handler) { Timeout = timeout };
+            if (!string.IsNullOrEmpty(userAgent))
+                c.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", userAgent);
+            return c;
+        }
+
+        // 网络错误分类：写入 API 的 message 与日志，Wine/Mono 下能立刻看出是代理、DNS、TLS 还是超时
+        public static string DescribeNet(Exception ex)
+        {
+            var cur = ex;
+            for (int depth = 0; cur != null && depth < 6; depth++)
+            {
+                var se = cur as System.Net.Sockets.SocketException;
+                if (se != null)
+                {
+                    if (se.SocketErrorCode == System.Net.Sockets.SocketError.ConnectionRefused
+                        || se.SocketErrorCode == System.Net.Sockets.SocketError.ConnectionReset)
+                        return "代理拒绝连接或目标不可达";
+                    if (se.SocketErrorCode == System.Net.Sockets.SocketError.HostNotFound)
+                        return "域名解析失败";
+                    if (se.SocketErrorCode == System.Net.Sockets.SocketError.TimedOut)
+                        return "连接超时";
+                    return "网络错误 " + se.SocketErrorCode;
+                }
+                if (cur is System.Security.Authentication.AuthenticationException) return "TLS 证书验证失败";
+                if (cur is TaskCanceledException || cur is OperationCanceledException) return "请求超时";
+                cur = cur.InnerException;
+            }
+            return null;
+        }
+    }
+
     internal static class KeyStore
     {
         static readonly byte[] Entropy = Encoding.UTF8.GetBytes("ShiDang.Local.v1");
+        static string _dataDir;
+
+        // 数据目录就绪后调用；回退方案的主密钥文件存这里
+        public static void Init(string dataDir)
+        {
+            if (string.IsNullOrEmpty(_dataDir)) _dataDir = dataDir;
+        }
 
         public static string Protect(string plain)
         {
             if (string.IsNullOrEmpty(plain)) return "";
-            var bytes = ProtectedData.Protect(Encoding.UTF8.GetBytes(plain), Entropy, DataProtectionScope.CurrentUser);
-            return Convert.ToBase64String(bytes);
+            try
+            {
+                var bytes = ProtectedData.Protect(Encoding.UTF8.GetBytes(plain), Entropy, DataProtectionScope.CurrentUser);
+                return Convert.ToBase64String(bytes);
+            }
+            catch (Exception ex)
+            {
+                // Mono/Wine 或 DPAPI 不可用：回退本地密钥文件加密，绝不崩溃、绝不落明文
+                Log.Warn("DPAPI 不可用，回退本地密钥文件加密：" + ex.Message);
+                try { return FileProtect(plain); }
+                catch (Exception ex2)
+                {
+                    Log.Warn("本地密钥文件加密失败：" + ex2.Message);
+                    return "";
+                }
+            }
         }
 
         public static string Unprotect(string cipher)
         {
             if (string.IsNullOrEmpty(cipher)) return "";
+            if (cipher.StartsWith("file:v1:", StringComparison.Ordinal))
+            {
+                try { return FileUnprotect(cipher.Substring("file:v1:".Length)); }
+                catch (Exception ex) { Log.Warn("本地密钥文件解密失败：" + ex.Message); return ""; }
+            }
             try
             {
                 var bytes = ProtectedData.Unprotect(Convert.FromBase64String(cipher), Entropy, DataProtectionScope.CurrentUser);
@@ -203,6 +314,106 @@ namespace ShiDang
                 Log.Warn("密钥解密失败：" + ex.Message);
                 return "";
             }
+        }
+
+        static byte[] MasterKey()
+        {
+            if (string.IsNullOrEmpty(_dataDir)) throw new InvalidOperationException("KeyStore 未初始化");
+            var path = Path.Combine(_dataDir, "keystore.bin");
+            Directory.CreateDirectory(_dataDir);
+            if (File.Exists(path))
+            {
+                var k = File.ReadAllBytes(path);
+                if (k != null && k.Length == 32) return k;
+            }
+            var key = new byte[32];
+            using (var rng = new RNGCryptoServiceProvider()) rng.GetBytes(key);
+            File.WriteAllBytes(path, key);
+            TryChmod600(path);
+            return key;
+        }
+
+        static void TryChmod600(string path)
+        {
+            try
+            {
+                var p = Environment.OSVersion.Platform;
+                if (p == PlatformID.Unix || p == PlatformID.MacOSX)
+                    Process.Start(new ProcessStartInfo("/bin/chmod", "600 \"" + path + "\"") { UseShellExecute = false, CreateNoWindow = true });
+            }
+            catch { }
+        }
+
+        // AES-256-CBC + HMAC-SHA256（encrypt-then-MAC）：等效 DPAPI 的“仅当前用户”保护强度，不落明文
+        static string FileProtect(string plain)
+        {
+            var key = MasterKey();
+            byte[] iv, ct, mac;
+            using (var aes = Aes.Create())
+            {
+                aes.KeySize = 256;
+                aes.Key = key;
+                aes.Mode = CipherMode.CBC;
+                aes.Padding = PaddingMode.PKCS7;
+                aes.GenerateIV();
+                iv = aes.IV;
+                using (var enc = aes.CreateEncryptor())
+                {
+                    var raw = Encoding.UTF8.GetBytes(plain);
+                    ct = enc.TransformFinalBlock(raw, 0, raw.Length);
+                }
+            }
+            mac = Hmac(key, iv, ct);
+            var blob = new byte[iv.Length + ct.Length + mac.Length];
+            Buffer.BlockCopy(iv, 0, blob, 0, iv.Length);
+            Buffer.BlockCopy(ct, 0, blob, iv.Length, ct.Length);
+            Buffer.BlockCopy(mac, 0, blob, iv.Length + ct.Length, mac.Length);
+            return "file:v1:" + Convert.ToBase64String(blob);
+        }
+
+        static string FileUnprotect(string b64)
+        {
+            var blob = Convert.FromBase64String(b64);
+            var key = MasterKey();
+            const int ivLen = 16, macLen = 32;
+            if (blob.Length < ivLen + macLen + 16) throw new InvalidOperationException("密文长度不合法");
+            var iv = new byte[ivLen];
+            Buffer.BlockCopy(blob, 0, iv, 0, ivLen);
+            var ct = new byte[blob.Length - ivLen - macLen];
+            Buffer.BlockCopy(blob, ivLen, ct, 0, ct.Length);
+            var mac = new byte[macLen];
+            Buffer.BlockCopy(blob, blob.Length - macLen, mac, 0, macLen);
+            if (!FixedTimeEquals(mac, Hmac(key, iv, ct))) throw new InvalidOperationException("密钥文件校验失败");
+            using (var aes = Aes.Create())
+            {
+                aes.Key = key;
+                aes.IV = iv;
+                aes.Mode = CipherMode.CBC;
+                aes.Padding = PaddingMode.PKCS7;
+                using (var dec = aes.CreateDecryptor())
+                {
+                    var pt = dec.TransformFinalBlock(ct, 0, ct.Length);
+                    return Encoding.UTF8.GetString(pt);
+                }
+            }
+        }
+
+        static byte[] Hmac(byte[] key, byte[] iv, byte[] ct)
+        {
+            using (var h = new HMACSHA256(key))
+            {
+                h.TransformBlock(iv, 0, iv.Length, null, 0);
+                h.TransformFinalBlock(ct, 0, ct.Length);
+                return h.Hash;
+            }
+        }
+
+        static bool FixedTimeEquals(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) return false;
+            var diff = 0;
+            for (int i = 0; i < a.Length; i++) diff |= a[i] ^ b[i];
+            return diff == 0;
         }
     }
 
@@ -928,12 +1139,7 @@ namespace ShiDang
         public IaClient(string userAgent)
         {
             _ua = userAgent;
-            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            var handler = new HttpClientHandler
-            {
-                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
-            };
-            _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
+            _http = HttpFactory.Create(TimeSpan.FromSeconds(30));
             _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", _ua);
             _http.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json");
         }
@@ -958,7 +1164,16 @@ namespace ShiDang
                 var a = ftsTask.Status == TaskStatus.RanToCompletion ? ftsTask.Result : null;
                 var b = catTask.Status == TaskStatus.RanToCompletion ? catTask.Result : null;
                 if (a == null && b == null)
-                    throw new HttpRequestException("档案馆检索失败：请求超时或两个通道都不可用");
+                {
+                    var why = "";
+                    foreach (var t in new[] { ftsTask, catTask })
+                    {
+                        if (t == null || !t.IsFaulted || t.Exception == null) continue;
+                        var d = HttpFactory.DescribeNet(t.Exception.GetBaseException());
+                        if (!string.IsNullOrEmpty(d)) { why = "（" + d + "）"; break; }
+                    }
+                    throw new HttpRequestException("档案馆检索失败：请求超时或两个通道都不可用" + why);
+                }
                 if (a == null || b == null)
                 {
                     var one = a ?? b;
@@ -1533,7 +1748,11 @@ namespace ShiDang
             }
             // 所有子查询都失败/超时才报错；一部分成功（哪怕 0 条）就算真的 0 结果
             if (snap.Count == 0 && tasks.All(t => t.IsFaulted || t.IsCanceled))
-                throw new HttpRequestException("档案馆检索失败");
+            {
+                var baseEx = bad != null && bad.IsFaulted && bad.Exception != null ? bad.Exception.GetBaseException() : null;
+                var why = baseEx != null ? HttpFactory.DescribeNet(baseEx) : null;
+                throw new HttpRequestException("档案馆检索失败" + (string.IsNullOrEmpty(why) ? "" : "（" + why + "）"));
+            }
             return snap
                 .OrderByDescending(SiteRank)
                 .ThenBy(x => x.Platform ? 1 : 0)
@@ -1760,11 +1979,7 @@ namespace ShiDang
 
         static HttpClient Create()
         {
-            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            var c = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate });
-            c.Timeout = TimeSpan.FromSeconds(90);
-            c.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "ShiDang/1.0 (Windows; local client)");
-            return c;
+            return HttpFactory.Create(TimeSpan.FromSeconds(90), "ShiDang/1.0 (Windows; local client)");
         }
 
         static async Task<string> GetCdxAsync(string url)
@@ -2013,10 +2228,8 @@ namespace ShiDang
             for (int i = 2; File.Exists(path); i++)
                 path = Path.Combine(dir, Path.GetFileNameWithoutExtension(name) + "-" + i + Path.GetExtension(name));
 
-            using (var c = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate }))
+            using (var c = HttpFactory.Create(TimeSpan.FromMinutes(10), "ShiDang/1.0 (Windows; local client)"))
             {
-                c.Timeout = TimeSpan.FromMinutes(10);
-                c.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "ShiDang/1.0 (Windows; local client)");
                 using (var resp = await c.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                 {
                     resp.EnsureSuccessStatusCode();
@@ -2212,10 +2425,7 @@ namespace ShiDang
 
         static HttpClient Create()
         {
-            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-            var c = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate });
-            c.Timeout = TimeSpan.FromSeconds(90);
-            return c;
+            return HttpFactory.Create(TimeSpan.FromSeconds(90));
         }
 
         public AiClient(string baseUrl, string key, string model, double temp, int maxTokens, bool reasoning = false, string effort = "low", int contextChars = 6000)
@@ -3517,9 +3727,8 @@ namespace ShiDang
                 if (string.IsNullOrEmpty(key)) { SendJson(ctx, new { ok = false, message = "请先填写 API 密钥" }, 400); return; }
 
                 var url = ModelsUrl(baseUrl);
-                using (var c = new HttpClient())
+                using (var c = HttpFactory.Create(TimeSpan.FromSeconds(20)))
                 {
-                    c.Timeout = TimeSpan.FromSeconds(20);
                     using (var req = new HttpRequestMessage(HttpMethod.Get, url))
                     {
                         req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + key);
@@ -3815,10 +4024,8 @@ namespace ShiDang
             try
             {
                 var name = WaybackClient.SnapshotFileName(u);
-                using (var c = new HttpClient(new HttpClientHandler { AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate }))
+                using (var c = HttpFactory.Create(TimeSpan.FromMinutes(10), "ShiDang/1.0 (Windows; local client)"))
                 {
-                    c.Timeout = TimeSpan.FromMinutes(10);
-                    c.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "ShiDang/1.0 (Windows; local client)");
                     using (var up = await c.GetAsync(url, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
                     {
                         if (!up.IsSuccessStatusCode)
@@ -3993,7 +4200,9 @@ namespace ShiDang
             }
             catch (Exception ex)
             {
-                SendJson(ctx, new { error = "sites_failed", message = ex.Message }, 502);
+                var why = HttpFactory.DescribeNet(ex);
+                Log.Warn("主题找站失败：" + ex.Message + (why != null ? "（" + why + "）" : ""));
+                SendJson(ctx, new { error = "sites_failed", message = ex.Message + (why != null ? "（" + why + "）" : "") }, 502);
             }
         }
 
@@ -4089,8 +4298,9 @@ namespace ShiDang
             }
             catch (Exception ex)
             {
-                Log.Warn("时光机查询失败：" + ex.Message);
-                var msg = ex.Message;
+                var why = HttpFactory.DescribeNet(ex);
+                Log.Warn("时光机查询失败：" + ex.Message + (why != null ? "（" + why + "）" : ""));
+                var msg = ex.Message + (why != null ? "（" + why + "）" : "");
                 if (dedupe == "urlkey" && string.IsNullOrEmpty(ext))
                     msg += "；CDX 按 URL 去重查询超时，建议缩小目录范围（如 example.com/audio/*）或填写扩展名（如 mp3）后重试";
                 SendJson(ctx, new { error = "wayback_failed", message = msg }, 502);
@@ -4378,9 +4588,8 @@ namespace ShiDang
                 }
                 if (_cfg.UpdateManifest.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                 {
-                    using (var c = new HttpClient())
+                    using (var c = HttpFactory.Create(TimeSpan.FromSeconds(20)))
                     {
-                        c.Timeout = TimeSpan.FromSeconds(20);
                         text = await c.GetStringAsync(_cfg.UpdateManifest).ConfigureAwait(false);
                     }
                 }
@@ -4443,9 +4652,8 @@ namespace ShiDang
                 Directory.CreateDirectory(dir);
                 var file = Path.Combine(dir, "ShiDangSetup.exe");
 
-                using (var c = new HttpClient())
+                using (var c = HttpFactory.Create(TimeSpan.FromMinutes(5)))
                 {
-                    c.Timeout = TimeSpan.FromMinutes(5);
                     var bytes = await c.GetByteArrayAsync(url).ConfigureAwait(false);
                     if (!string.IsNullOrEmpty(sha))
                     {
@@ -4523,15 +4731,33 @@ namespace ShiDang
             }
         }
 
+        // 数据目录优先级：--data 参数 > SHIDANG_DATA 环境变量 > 默认
+        // Windows 默认 %LocalAppData%\ShiDang；裸 Mono（非 Wine）下默认 ~/.local/share/ShiDang
+        static string DefaultDataDir()
+        {
+            var env = Environment.GetEnvironmentVariable("SHIDANG_DATA");
+            if (string.IsNullOrWhiteSpace(env)) env = Environment.GetEnvironmentVariable("shidang_data");
+            if (!string.IsNullOrWhiteSpace(env)) return env.Trim();
+            var platform = Environment.OSVersion.Platform;
+            if (platform == PlatformID.Unix || platform == PlatformID.MacOSX)
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (string.IsNullOrEmpty(home)) home = Environment.GetEnvironmentVariable("HOME") ?? "";
+                if (home.Length > 0) return Path.Combine(home, ".local", "share", "ShiDang");
+            }
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShiDang");
+        }
+
         static async Task Run(string[] args)
         {
-            var dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ShiDang");
+            var dataDir = DefaultDataDir();
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--data" && i + 1 < args.Length) dataDir = args[i + 1];
             }
             Directory.CreateDirectory(dataDir);
             Log.Dir = Path.Combine(dataDir, "logs");
+            KeyStore.Init(dataDir);
 
             bool created;
             _mutex = new Mutex(true, "Local\\ShiDang.SingleInstance", out created);
