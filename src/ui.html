@@ -190,6 +190,8 @@ html[data-theme="dark"] .tag.cross{border-color:#5e4d29;color:#d3b271;background
 .thumb.noimg img,.thumb-big.noimg img{display:none}
 a.cellurl{color:var(--ink2);display:block;overflow:hidden;text-overflow:ellipsis}
 a.cellurl:hover{color:var(--accent);text-decoration:underline}
+.dlmark{display:inline-block;margin-right:6px;padding:0 4px;border:1px solid var(--accent);border-radius:3px;font:10px var(--mono);color:var(--accent);text-decoration:none;vertical-align:1px}
+.dlmark:hover{background:var(--accent);color:#fff}
 .starbtn{border:0;background:none;cursor:pointer;color:var(--faint);padding:0 2px;font-size:13px;line-height:1}
 .starbtn[aria-pressed="true"]{color:#b08a35}
 html[data-theme="dark"] .starbtn[aria-pressed="true"]{color:#d6b25e}
@@ -397,13 +399,13 @@ html[data-theme="dark"] .errbox{background:#33221c;border-color:#5c3a2d;color:#e
   --ok:#006000; --warn:#7a4200; --bad:#a00000; --hover:#f2f2f2;
 }
 html[data-theme="dark"]{
-  --paper:#000; --paper2:#0d0d0d; --paper3:#1a1a1a;
-  --border:#fff; --border2:#666; --link:#8fb4ff; --visit:#c9a0ff; --hl:#332f00;
-  --ink:#fff; --ink2:#ddd; --muted:#bbb; --faint:#999;
-  --line:#555; --line2:#777; --line3:#333;
-  --panel:#000; --panel2:#0d0d0d; --panel3:#1a1a1a;
-  --win:#000; --accent:#9db7ff; --accent2:#c6d6ff; --accent-soft:#332f00;
-  --ok:#6fbf6f; --warn:#d9a25f; --bad:#ff7b6b; --hover:#141414;
+  --paper:#202124; --paper2:#26282b; --paper3:#2d3033;
+  --border:#565a5f; --border2:#5a5e63; --link:#8fb4ff; --visit:#c9a0ff; --hl:#3d3a22;
+  --ink:#e8e8e6; --ink2:#c9cac7; --muted:#a3a6aa; --faint:#83868a;
+  --line:#4a4d51; --line2:#5c6064; --line3:#383b3e;
+  --panel:#26282b; --panel2:#2d3033; --panel3:#34373a;
+  --win:#202124; --accent:#8fb0d8; --accent2:#b0cce8; --accent-soft:#2f3a44;
+  --ok:#77b88a; --warn:#d0a262; --bad:#e08377; --hover:#2d3033;
 }
 *,*::before,*::after{border-radius:0!important;box-shadow:none!important}
 html,body{background:var(--paper);color:var(--ink)}
@@ -569,7 +571,48 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
     <input class="num" id="wbTo" placeholder="2026" maxlength="4">
     <label class="chk" title="按目录前缀查询，包含该地址下的子页面"><input type="checkbox" id="wbPrefix"> 包含子页面</label>
     <label class="chk" title="按 URL 去重，列出该站被归档的页面与文件"><input type="checkbox" id="wbSite"> 站点文件清单</label>
-    <input class="fin" id="wbExt" placeholder="扩展名 mp3" style="width:86px" title="只显示以此扩展名结尾的 URL，例如 mp3、pdf、jpg">
+    <span class="lbl">扩展名</span>
+    <select class="mini" id="wbExtPick" title="常见扩展名；选「自定义…」可手动输入">
+      <option value="">全部</option>
+      <optgroup label="网页">
+        <option value="html">html</option><option value="htm">htm</option><option value="php">php</option>
+        <option value="asp">asp</option><option value="aspx">aspx</option><option value="jsp">jsp</option><option value="shtml">shtml</option>
+      </optgroup>
+      <optgroup label="音频">
+        <option value="mp3">mp3</option><option value="wav">wav</option><option value="flac">flac</option>
+        <option value="ogg">ogg</option><option value="m4a">m4a</option><option value="ape">ape</option><option value="wma">wma</option>
+        <option value="mid">mid</option><option value="midi">midi</option>
+      </optgroup>
+      <optgroup label="视频 / 动画">
+        <option value="mp4">mp4</option><option value="webm">webm</option><option value="avi">avi</option>
+        <option value="mov">mov</option><option value="mkv">mkv</option><option value="m4v">m4v</option>
+        <option value="flv">flv</option><option value="wmv">wmv</option><option value="mpg">mpg</option><option value="swf">swf</option>
+      </optgroup>
+      <optgroup label="图片">
+        <option value="jpg">jpg</option><option value="jpeg">jpeg</option><option value="png">png</option>
+        <option value="gif">gif</option><option value="bmp">bmp</option><option value="svg">svg</option><option value="webp">webp</option>
+        <option value="ico">ico</option><option value="tif">tif</option>
+      </optgroup>
+      <optgroup label="文档">
+        <option value="pdf">pdf</option><option value="doc">doc</option><option value="docx">docx</option>
+        <option value="xls">xls</option><option value="xlsx">xlsx</option><option value="ppt">ppt</option>
+        <option value="pptx">pptx</option><option value="txt">txt</option><option value="rtf">rtf</option>
+        <option value="epub">epub</option><option value="mobi">mobi</option>
+      </optgroup>
+      <optgroup label="压缩 / 程序">
+        <option value="zip">zip</option><option value="rar">rar</option><option value="7z">7z</option>
+        <option value="tar">tar</option><option value="gz">gz</option><option value="bz2">bz2</option><option value="iso">iso</option>
+        <option value="exe">exe</option><option value="msi">msi</option><option value="apk">apk</option><option value="jar">jar</option>
+      </optgroup>
+      <optgroup label="代码 / 数据">
+        <option value="css">css</option><option value="js">js</option><option value="json">json</option><option value="xml">xml</option><option value="csv">csv</option>
+      </optgroup>
+      <optgroup label="字体">
+        <option value="woff">woff</option><option value="woff2">woff2</option><option value="ttf">ttf</option><option value="otf">otf</option>
+      </optgroup>
+      <option value="__custom">自定义…</option>
+    </select>
+    <input class="fin" id="wbExt" placeholder="自定义" style="width:72px" title="只显示以此扩展名结尾的 URL，例如 mp3、pdf、jpg">
     <button class="btn btn-quiet" id="wbMore" title="显示/收起全部筛选条件">收起筛选 ▴</button>
     <button class="btn btn-quiet" id="wbWatch" title="监视此站的新快照">监视</button>
     <button class="btn btn-quiet" id="wbSaveNow" title="把当前网址提交给 Wayback 的 Save Page Now，立即抓取一份新存档">立即存档</button>
@@ -1837,6 +1880,20 @@ function wireMore(){
     if(r.top<=h+240)runWb(true);
   },{passive:true,capture:true});
 }
+// 可直接下载的文件后缀（html/php 等网页不算）
+var DL_FILE_EXTS={pdf:1,doc:1,docx:1,xls:1,xlsx:1,ppt:1,pptx:1,txt:1,rtf:1,csv:1,epub:1,mobi:1,
+  mp3:1,wav:1,flac:1,ogg:1,m4a:1,mid:1,midi:1,ape:1,wma:1,
+  mp4:1,webm:1,avi:1,mov:1,flv:1,wmv:1,mpg:1,mkv:1,m4v:1,
+  jpg:1,jpeg:1,png:1,gif:1,bmp:1,svg:1,webp:1,ico:1,tif:1,tiff:1,
+  zip:1,rar:1,'7z':1,tar:1,gz:1,bz2:1,iso:1,apk:1,exe:1,msi:1,swf:1,jar:1};
+function fileExtOf(u){
+  var p=String(u||"").split("#")[0].split("?")[0];
+  var seg=p.substring(p.lastIndexOf("/")+1);
+  var i=seg.lastIndexOf(".");
+  if(i<0)return "";
+  var e=seg.substring(i+1).toLowerCase();
+  return e&&DL_FILE_EXTS[e]?e:"";
+}
 function hostOf(u){
   try{
     var s=String(u||"").trim();
@@ -1922,6 +1979,7 @@ function renderWb(d){
     var y=(s.date||"").substring(0,4);
     var same=i>0&&s.digest&&snaps[i-1].digest===s.digest;
     if(onlyChanged&&same)return;
+    var fe=fileExtOf(s.original);
     if(y!==cur){cur=y;rows+='<tr class="yearrow"><td colspan="7">'+y+'</td></tr>';}
     rows+='<tr data-i="'+i+'">'
       +'<td style="width:26px"><input type="checkbox" data-sel="'+i+'"></td>'
@@ -1930,7 +1988,8 @@ function renderWb(d){
       +'<td class="mono" style="width:96px;color:var(--muted)">'+esc(s.mime||"—")+'</td>'
       +'<td class="mono" style="width:70px;text-align:right;color:var(--muted)">'+(s.length?kb(s.length):"—")+'</td>'
       +'<td class="mono" style="color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a class="cellurl mono" href="'+esc(s.url)+'" target="_blank" rel="noopener" title="打开此快照：'+esc(s.original)+'">'+esc(s.original)+'</a></td>'
-      +'<td style="width:162px;text-align:right;white-space:nowrap">'+(same?'<span class="st neutral">未变化</span> ':'')
+      +'<td style="width:198px;text-align:right;white-space:nowrap">'+(same?'<span class="st neutral">未变化</span> ':'')
+      +(fe?'<a class="dlmark" href="/api/snapshot?url='+encodeURIComponent(s.raw||s.url)+'" title="检测到 .'+esc(fe)+' 后缀，点击直接下载该文件">⤓ '+esc(fe)+'</a>':'')
       +'<a class="act" href="'+esc(s.url)+'" target="_blank" rel="noopener">打开</a>'
       +'<a class="act" href="'+esc(s.raw)+'" target="_blank" rel="noopener">原始</a>'
       +'<a class="act" href="/api/snapshot?url='+encodeURIComponent(s.raw||s.url)+'" title="下载这份快照的原始 HTML（浏览器下载）">存HTML</a></td></tr>';
@@ -1974,13 +2033,14 @@ function renderSite(d){
   var shown=S.siteFilter?groups[S.siteFilter]||[]:snaps;
   var rows=shown.map(function(s){
     var key=s.raw||s.url;
+    var fe=fileExtOf(s.original);
     return '<tr><td style="width:24px"><input type="checkbox" data-sitefile="'+esc(key)+'" '+(S.siteSel&&S.siteSel[key]?"checked":"")+'></td>'
       +'<td class="mono" style="width:138px">'+esc(s.date||"")+'</td>'
       +'<td style="width:58px"><span class="st '+stc(s.status)+'">'+esc(s.status==="-"?"—":(s.status||"?"))+'</span></td>'
       +'<td class="mono" style="width:94px;color:var(--muted)">'+esc(s.mime||"—")+'</td>'
       +'<td class="mono" style="width:68px;text-align:right;color:var(--muted)">'+(s.length?kb(s.length):"—")+'</td>'
       +'<td class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a class="cellurl mono" href="'+esc(s.url)+'" target="_blank" rel="noopener" title="打开此文件快照：'+esc(s.original)+'">'+esc(s.original)+'</a></td>'
-      +'<td style="width:188px;text-align:right;white-space:nowrap"><a class="act" href="'+esc(s.url)+'" target="_blank" rel="noopener">快照</a>'
+      +'<td style="width:214px;text-align:right;white-space:nowrap">'+(fe&&s.raw?'<a class="dlmark" href="/api/snapshot?url='+encodeURIComponent(s.raw)+'" title="检测到 .'+esc(fe)+' 后缀，点击直接下载该文件">⤓ '+esc(fe)+'</a>':'')+'<a class="act" href="'+esc(s.url)+'" target="_blank" rel="noopener">快照</a>'
       +(s.raw?'<a class="act" href="/api/snapshot?url='+encodeURIComponent(s.raw)+'" title="下载归档的原始文件（浏览器下载）">保存</a>':'')
       +'<button class="act" data-wbtl="'+esc(s.original)+'">时间线</button></td></tr>';
   }).join("");
@@ -2227,6 +2287,17 @@ $("wbMore").onclick=function(){
   this.textContent=hidden?"收起筛选 ▴":"更多筛选 ▾";
 };
 $("wbExt").style.display="";
+$("wbExtPick").onchange=function(){
+  var v=this.value;
+  if(v==="__custom"){$("wbExt").value="";$("wbExt").focus();}
+  else $("wbExt").value=v;
+};
+$("wbExt").addEventListener("input",function(){
+  var v=(this.value||"").trim().replace(/^\./,"").toLowerCase();
+  var sel=$("wbExtPick"),found=false;
+  for(var i=0;i<sel.options.length;i++){if(sel.options[i].value===v){sel.value=v;found=true;break;}}
+  if(!found)sel.value=v?"__custom":"";
+});
 $("wbWatch").onclick=function(){
   var url=S.wbUrl||S.q;
   if(!url){toast("先查询一个站点");return;}
