@@ -70,6 +70,7 @@ a:hover{text-decoration:underline}
 #modeTabs .cat-btn:hover{background:var(--paper2);color:var(--ink)}
 #modeTabs .cat-btn[aria-selected="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--ink);font-weight:700}
 #modeTabs .cat-btn .cico{font-size:13px}
+#modeTabs .cat-btn.cat-more{margin-left:14px;padding-left:14px;border-left:2px solid var(--line3)}
 #modeTabs .cat-add{opacity:.5;cursor:default}
 .subbar{
   flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;height:30px;
@@ -2687,8 +2688,8 @@ function modeIntro(m){
     +'</div></div>';
 }
 function renderCats(curCat){
-  $("modeTabs").innerHTML=CATEGORIES.map(function(c){
-    return '<button role="tab" class="cat-btn" data-cat="'+esc(c.id)+'" aria-selected="'+(c.id===curCat?"true":"false")+'">'
+  $("modeTabs").innerHTML=CATEGORIES.map(function(c,i){
+    return '<button role="tab" class="cat-btn'+(i>=2?" cat-more":"")+'" data-cat="'+esc(c.id)+'" aria-selected="'+(c.id===curCat?"true":"false")+'">'
       +'<span class="cico">'+c.icon+'</span><span>'+esc(c.name)+'</span></button>';
   }).join("")+'<button class="cat-btn cat-add" disabled title="分类由 CATEGORIES 数据驱动，可继续扩展">＋</button>';
 }
@@ -3909,11 +3910,12 @@ api("/api/meta").then(function(m){
   loadCases();
   renderSaved();
   autoCheckUpdate();
+  setMode("home");
   var qp=new URLSearchParams(location.search).get("q");
   var mp=new URLSearchParams(location.search).get("mode");
   if(mp==="wayback"||mp==="archive"||mp==="video"||mp==="cctv"||mp==="cctvsearch"||mp==="lostmedia") setMode(mp);
   if(qp){ if(S.mode==="home")setMode("archive"); $("q").value=qp;S.q=qp;MODEQ[S.mode]=qp;run(S.mode==="wayback"?"wayback":"normal"); }
-}).catch(function(){setStatus('<span class="dot off"></span>本地服务未响应');});
+}).catch(function(){setMode("home");setStatus('<span class="dot off"></span>本地服务未响应');});
 
 })();
 </script>
