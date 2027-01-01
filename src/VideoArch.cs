@@ -411,6 +411,14 @@ namespace ShiDang
             return list;
         }
 
+        public bool HasEvidence(string videoId, string evidenceType, string sourceUrl)
+        {
+            if (!Ready) return false;
+            var rows = _db.Query("SELECT COUNT(*) FROM Evidence WHERE VideoId=? AND EvidenceType=? AND SourceUrl=?", videoId, evidenceType ?? "", sourceUrl ?? "");
+            int n;
+            return rows.Count > 0 && int.TryParse(rows[0][0], out n) && n > 0;
+        }
+
         public void AddAsset(VideoAssetRec a)
         {
             if (!Ready) return;
@@ -500,6 +508,15 @@ namespace ShiDang
             // 爱奇艺
             m = Regex.Match(raw, @"iqiyi\.com/v_([0-9a-z]+)\.html", RegexOptions.IgnoreCase);
             if (m.Success) { platform = "iqiyi"; platformVideoId = m.Groups[1].Value; canonicalUrl = "https://www.iqiyi.com/v_" + platformVideoId + ".html"; return true; }
+
+            // Internet Archive 馆藏视频
+            m = Regex.Match(raw, @"archive\.org/details/([^/?#\s]+)", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                platform = "internetarchive"; platformVideoId = m.Groups[1].Value;
+                canonicalUrl = "https://archive.org/details/" + platformVideoId;
+                return true;
+            }
 
             // 其他：仅记录 URL
             canonicalUrl = raw;
@@ -602,6 +619,27 @@ namespace ShiDang
             }
         }
 
+        // 查 Wayback 是否有该页面快照，返回可打开的快照 URL（无则空）
+        public static string WaybackSnapshot(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return "";
+            var r = GetUrl("https://archive.org/wayback/available?url=" + Uri.EscapeDataString(url), 12000);
+            if (r.StartsWith("ERR|")) { Log.Warn("Wayback 可用性查询失败：" + r.Substring(4)); return ""; }
+            var sep = r.IndexOf('|');
+            if (sep <= 0 || r.Substring(0, sep) != "200") return "";
+            var body = r.Substring(sep + 1);
+            var root = Json.Obj(body);
+            if (root == null) return "";
+            var err = Json.D(root, "error");
+            if (err != null)
+                Log.Warn("Wayback 可用性接口报错：" + Json.S(err, "code") + " " + Json.S(err, "message"));
+            var snaps = Json.D(root, "archived_snapshots");
+            var closest = Json.D(snaps, "closest");
+            if (closest == null) return "";
+            if (Json.S(closest, "available").ToLowerInvariant() != "true") return "";
+            return Json.S(closest, "url");
+        }
+
         // 同步版（供 Handler 直接调用，稳定可控）
         public static VideoMetaResult Fetch(string platform, string vid, string canonicalUrl)
         {
@@ -692,6 +730,38 @@ namespace ShiDang
                         else res.Status = "Unknown";
                         return res;
                     }
+                case "internetarchive":
+                    {
+                        var url = "https://archive.org/metadata/" + Uri.EscapeDataString(vid);
+                        var r = GetUrl(url, 15000);
+                        res.Method = "archive_metadata";
+                        if (r.StartsWith("ERR|")) { res.Status = "Unknown"; res.ErrorCode = "network"; res.Message = r; return res; }
+                        var sep = r.IndexOf('|');
+                        var code = r.Substring(0, sep);
+                        var body = r.Substring(sep + 1);
+                        if (code != "200") { res.Status = "Unknown"; res.ErrorCode = code; return res; }
+                        var root = Json.Obj(body);
+                        if (root == null) { res.Status = "Unknown"; res.ErrorCode = "parse"; return res; }
+                        var md = Json.D(root, "metadata");
+                        if (md == null)
+                        {
+                            // metadata 为 null：条目不存在或已下架
+                            res.Status = "Deleted"; res.ErrorCode = "no_metadata";
+                            return res;
+                        }
+                        res.Ok = true;
+                        res.Title = Json.S(md, "title");
+                        res.CreatorName = Json.S(md, "creator");
+                        res.Description = Json.S(md, "description");
+                        res.PublishedAt = Json.S(md, "date");
+                        if (res.PublishedAt.Length == 0) res.PublishedAt = Json.S(md, "year");
+                        res.CreatorId = Json.S(md, "identifier");
+                        res.ThumbnailUrl = "https://archive.org/services/img/" + Uri.EscapeDataString(vid);
+                        // is_dark = true 表示条目已被取下
+                        if (Json.S(root, "is_dark").ToLowerInvariant() == "true") res.Status = "Deleted";
+                        else res.Status = "Available";
+                        return res;
+                    }
                 default:
                     {
                         // 通用：抓一次页面看 HTTP 状态
@@ -752,12 +822,87 @@ namespace ShiDang
                 {
                     new
                     {
+                        id = "internetarchive", name = "Internet Archive",
+                        capabilities = new { publicSearch = true, oauth = false, browserImport = false, metadata = true,
+                            captions = false, thumbnail = true, historicalArchive = true, mediaAcquisition = true }
+                    },
+                    new
+                    {
                         id = "linkimport", name = "链接导入",
                         capabilities = new { publicSearch = false, oauth = false, browserImport = true, metadata = true,
-                            captions = false, thumbnail = true, historicalArchive = false, mediaAcquisition = false }
+                            captions = false, thumbnail = true, historicalArchive = true, mediaAcquisition = false }
                     }
                 }
             });
+        }
+
+        // 把 Wayback 快照登记为历史证据（已存在则不重复）
+        void AddWaybackEvidence(VideoStore store, string videoId, string canonicalUrl, string platform)
+        {
+            try
+            {
+                var snap = VideoMeta.WaybackSnapshot(canonicalUrl);
+                if (string.IsNullOrEmpty(snap)) return;
+                if (store.HasEvidence(videoId, "web_snapshot", snap)) return;
+                store.AddEvidence(new VideoEvidenceRec
+                {
+                    VideoId = videoId, EvidenceType = "web_snapshot", SourceUrl = snap, SourcePlatform = "wayback",
+                    CapturedAt = "", Notes = "Wayback 存有该视频页面快照（来源平台 " + (platform ?? "") + "）",
+                    Reliability = "public_archive"
+                });
+            }
+            catch (Exception ex) { Log.Warn("Wayback 证据登记失败：" + ex.Message); }
+        }
+
+        // 搜索公开可搜的 Provider（目前：Internet Archive 馆藏视频）
+        async Task HandleVideoSearch(HttpListenerContext ctx)
+        {
+            var q = QS(ctx, "q").Trim();
+            var platform = QS(ctx, "platform", "all").Trim().ToLowerInvariant();
+            int page = Math.Max(1, QI(ctx, "page", 1));
+            int size = Math.Max(1, Math.Min(50, QI(ctx, "pageSize", 20)));
+            if (q.Length == 0) { SendJson(ctx, new { ok = true, total = 0, page = page, pageSize = size, items = new object[0], notice = (string)null }); return; }
+
+            var store = VideoDb();
+            var items = new List<object>();
+            int total = 0;
+            string notice = null;
+
+            var wantIa = platform == "all" || platform == "ia" || platform == "internetarchive" || platform.Length == 0;
+            if (wantIa)
+            {
+                try
+                {
+                    var f = new Filter { Mediatype = "movies" };
+                    var sr = await _ia.SearchAsync(q, "metadata", page, size, "downloads:desc", f, CancellationToken.None).ConfigureAwait(false);
+                    if (sr != null)
+                    {
+                        total += sr.Total;
+                        if (sr.Failed && string.IsNullOrEmpty(notice)) notice = "Internet Archive 检索失败";
+                        foreach (var h in sr.Items)
+                        {
+                            var inLib = store.Ready ? store.FindByPlatform("internetarchive", h.Id) : null;
+                            items.Add(new
+                            {
+                                provider = "ia",
+                                platform = "internetarchive",
+                                platformVideoId = h.Id,
+                                canonicalUrl = "https://archive.org/details/" + h.Id,
+                                title = h.Title, creatorName = h.Creator, publishedAt = h.Year,
+                                durationSeconds = 0, description = h.Snippet,
+                                thumbnailUrl = "https://archive.org/services/img/" + h.Id,
+                                inLibrary = inLib != null, libraryId = inLib != null ? inLib.Id : null
+                            });
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("IA 视频检索失败：" + ex.Message);
+                    notice = "Internet Archive 检索失败：" + ex.Message;
+                }
+            }
+            SendJson(ctx, new { ok = true, total = total, page = page, pageSize = size, items = items, notice = notice });
         }
 
         void HandleVideoList(HttpListenerContext ctx)
@@ -857,6 +1002,7 @@ namespace ShiDang
                 CapturedAt = "", Notes = "status=" + meta.Status + (meta.ErrorCode != "" ? " code=" + meta.ErrorCode : ""), Reliability = meta.Method
             };
             store.AddEvidence(ev);
+            AddWaybackEvidence(store, rec.Id, canonical, platform);
             store.AddAvailability(rec.Id, meta.Status, meta.Method, meta.ErrorCode, ev.Id);
             var fresh = store.Load(rec.Id);
             SendJson(ctx, new { ok = true, video = VideoJson(fresh), availability = store.AvailabilityHistory(rec.Id).Select(AvailabilityJson).FirstOrDefault() });
@@ -877,6 +1023,7 @@ namespace ShiDang
                 CapturedAt = "", Notes = "status=" + meta.Status + (meta.ErrorCode != "" ? " code=" + meta.ErrorCode : ""), Reliability = meta.Method
             };
             store.AddEvidence(ev);
+            AddWaybackEvidence(store, v.Id, v.CanonicalUrl, v.Platform);
             var av = store.AddAvailability(v.Id, meta.Status, meta.Method, meta.ErrorCode, ev.Id);
             SendJson(ctx, new { ok = true, video = VideoJson(store.Load(v.Id)), availability = AvailabilityJson(av) });
         }

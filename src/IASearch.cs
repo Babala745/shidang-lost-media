@@ -2983,7 +2983,8 @@ namespace ShiDang
                     || path == "/api/snapshot"
                     || path == "/api/config" || path == "/api/watch" || path == "/api/cases" || path == "/api/library"
                     || path == "/api/expand" || path == "/api/meta"
-                    || path == "/api/video/providers" || path == "/api/video/list" || path == "/api/video/detail")
+                    || path == "/api/video/providers" || path == "/api/video/list" || path == "/api/video/detail"
+                    || path == "/api/video/search")
                 {
                     var site = ctx.Request.Headers["Sec-Fetch-Site"];
                     if (!string.IsNullOrEmpty(site) &&
@@ -3060,6 +3061,7 @@ namespace ShiDang
             {
                 case "/api/meta": HandleMeta(ctx); break;
                 case "/api/video/providers": HandleVideoProviders(ctx); break;
+                case "/api/video/search": await HandleVideoSearch(ctx).ConfigureAwait(false); break;
                 case "/api/video/list": HandleVideoList(ctx); break;
                 case "/api/video/detail": HandleVideoDetail(ctx); break;
                 case "/api/video/import": await HandleVideoImport(ctx).ConfigureAwait(false); break;
