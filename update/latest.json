@@ -1,6 +1,6 @@
 {
-    "version":  "1.1.14",
-    "url":  "https://github.com/Babala745/shidang-lost-media/releases/download/v1.1.14/ShiDangSetup.exe",
-    "notes":  "网页回溯接入 AI：AI 解析（一句话拆成网址/年份/筛选条件）+ AI 分析（概括快照时间跨度与变化）\n新增筛选：匹配方式、时间合并（每天/每月/每年一条）、排除静态资源、URL 包含/排除关键词、更多类型\n筛选行默认全部展开，不再藏在「更多」里；左侧新增站点缩略图\n新增立即存档、只看有变化、区间首尾可点；关于页补上 GitHub 链接",
-    "sha256":  "ab9fbd131971a38cfd7cadaf107ec0439d9b086ad68799662f54c69b6ff3ff84"
+    "version":  "1.1.15",
+    "url":  "https://github.com/Babala745/shidang-lost-media/releases/download/v1.1.15/ShiDangSetup.exe",
+    "notes":  "新增「视频考古」：视频链接入库、可用性检查、Wayback 历史证据、Internet Archive 视频搜索\n导出 JSON/CSV/Markdown（CSV 带 BOM，Excel 中文不乱码）；批量导入分批带进度；每条证据自动计算内容哈希\n状态分级更保守：无法区分的信号一律记「未知」，绝不冒判「已删除」；英文界面补全视频考古文案\nWine/Linux 兼容：代理环境变量统一、网络错误可分类诊断、AI 密钥加密回退",
+    "sha256":  "87a5a6e64f4b3392eea9c4fe0fcb22bd2337c17ec0ad2c3850255a0f7cad3e14"
 }
