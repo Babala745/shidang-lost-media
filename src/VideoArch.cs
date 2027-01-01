@@ -603,6 +603,9 @@ namespace ShiDang
             // 爱奇艺
             m = Regex.Match(raw, @"iqiyi\.com/v_([0-9a-z]+)\.html", RegexOptions.IgnoreCase);
             if (m.Success) { platform = "iqiyi"; platformVideoId = m.Groups[1].Value; canonicalUrl = "https://www.iqiyi.com/v_" + platformVideoId + ".html"; return true; }
+            // 央视网节目库（tv/v 子域的 VIDE 详情页；栏目页等无 VIDE 号的走 web 兜底）
+            m = Regex.Match(raw, @"(?:tv|v)\.cctv\.com/(?:\d{4}/\d{2}/\d{2}/)?(VIDE[A-Za-z0-9]+)\.shtml", RegexOptions.IgnoreCase);
+            if (m.Success) { platform = "cctv"; platformVideoId = m.Groups[1].Value; canonicalUrl = raw; return true; }
 
             // Internet Archive 馆藏视频
             m = Regex.Match(raw, @"archive\.org/details/([^/?#\s]+)", RegexOptions.IgnoreCase);
@@ -763,7 +766,10 @@ namespace ShiDang
             }
         }
 
-        static string GetUrl(string url, int timeoutMs)
+        static string GetUrl(string url, int timeoutMs) => HttpGet(url, timeoutMs);
+
+        // 供模块外（如 CCTV 检索）使用的统一 HTTP GET（"code|body"）
+        public static string HttpGet(string url, int timeoutMs)
         {
             using (var cts = new CancellationTokenSource(timeoutMs))
             {
@@ -977,6 +983,38 @@ namespace ShiDang
                         else res.Status = "Available";
                         return res;
                     }
+                case "cctv":
+                    {
+                        // 央视网详情页状态即可靠信号：实测正常 VIDE 页 200、伪造号 404，区分清晰；
+                        // 页面删除 = 官方下架，判 Deleted 有据（302/403 等仍保守记 Unknown）
+                        var r = GetUrl(canonicalUrl, 12000);
+                        res.Method = "cctv_page";
+                        if (r.StartsWith("ERR|")) { res.Status = "Unknown"; res.ErrorCode = "network"; res.Message = r; return res; }
+                        var sep = r.IndexOf('|');
+                        var code = r.Substring(0, sep);
+                        var body = r.Substring(sep + 1);
+                        res.ErrorCode = code;
+                        if (code == "200")
+                        {
+                            res.Status = "Available"; res.Ok = true;
+                            var mt = Regex.Match(body, @"property=""og:title"" content=""([^""]+)""");
+                            if (!mt.Success) mt = Regex.Match(body, @"<title>([^<]+)</title>", RegexOptions.IgnoreCase);
+                            if (mt.Success)
+                                res.Title = mt.Groups[1].Value.Replace("_央视网", "").Replace("-央视网", "").Replace("_CCTV", "").Trim();
+                            var mi = Regex.Match(body, @"property=""og:image"" content=""([^""]+)""");
+                            if (mi.Success)
+                            {
+                                var img = mi.Groups[1].Value;
+                                // 央视 og:image 常为协议相对（//p4.img.cctvpic.com/…），规范成绝对地址便于导出分享
+                                if (img.StartsWith("//")) img = "https:" + img;
+                                res.ThumbnailUrl = img;
+                            }
+                            return res;
+                        }
+                        if (code == "404" || code == "410") { res.Status = "Deleted"; return res; }
+                        res.Status = "Unknown";
+                        return res;
+                    }
                 default:
                     {
                         // 通用：抓一次页面看 HTTP 状态。
@@ -1042,6 +1080,12 @@ namespace ShiDang
                         id = "internetarchive", name = "Internet Archive",
                         capabilities = new { publicSearch = true, oauth = false, browserImport = false, metadata = true,
                             captions = false, thumbnail = true, historicalArchive = true, mediaAcquisition = true }
+                    },
+                    new
+                    {
+                        id = "cctv", name = "央视网节目库（CCTV.com）",
+                        capabilities = new { publicSearch = true, oauth = false, browserImport = true, metadata = true,
+                            captions = false, thumbnail = true, historicalArchive = false, mediaAcquisition = false }
                     },
                     new
                     {
@@ -1365,7 +1409,70 @@ namespace ShiDang
                     notice = "Internet Archive 检索失败：" + ex.Message;
                 }
             }
+
+            // 央视网节目库（官方源，中文影像最高珍贵度馆藏）：all 模式与 IA 并列，失败降级不遮蔽 IA 结果
+            if (platform == "all" || platform == "cctv")
+            {
+                try
+                {
+                    var cc = SearchCctv(q, page, size, store);
+                    total += cc.Total;
+                    if (!string.IsNullOrEmpty(cc.Error) && string.IsNullOrEmpty(notice)) notice = cc.Error;
+                    items.AddRange(cc.Items);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("CCTV 检索失败：" + ex.Message);
+                    if (string.IsNullOrEmpty(notice)) notice = "央视网检索失败：" + ex.Message;
+                }
+            }
             SendJson(ctx, new { ok = true, total = total, page = page, pageSize = size, items = items, notice = notice });
+        }
+
+        sealed class CctvResult { public int Total; public List<object> Items = new List<object>(); public string Error; }
+
+        // 检索央视网节目库（search.cctv.com ifsearch，官方公开接口）：
+        // 条目含 VIDE 详情页链接/标题/频道/封面/时长/发布时间；导入后走 cctv 分支做状态检查
+        CctvResult SearchCctv(string q, int page, int size, VideoStore store)
+        {
+            var res = new CctvResult();
+            var url = "https://search.cctv.com/ifsearch.php?page=" + page.ToString(CultureInfo.InvariantCulture)
+                + "&qtext=" + Uri.EscapeDataString(q)
+                + "&type=video&sort=relevance&pagesize=" + size.ToString(CultureInfo.InvariantCulture);
+            var r = VideoMeta.HttpGet(url, 12000);
+            if (r.StartsWith("ERR|")) { res.Error = "央视网检索失败（网络）"; return res; }
+            var sep = r.IndexOf('|');
+            if (sep <= 0 || r.Substring(0, sep) != "200") { res.Error = "央视网检索失败：HTTP " + (sep > 0 ? r.Substring(0, sep) : "?"); return res; }
+            var root = Json.Obj(r.Substring(sep + 1));
+            if (root == null) { res.Error = "央视网返回无法解析"; return res; }
+            res.Total = Json.I(root, "total");
+            var list = Json.A(root, "list") ?? new object[0];
+            foreach (var it in list)
+            {
+                var d = Json.D(it);
+                if (d == null) continue;
+                var urllink = Json.S(d, "urllink");
+                var m = Regex.Match(urllink, @"(VIDE[A-Za-z0-9]+)\.shtml", RegexOptions.IgnoreCase);
+                if (!m.Success) continue;
+                var vid = m.Groups[1].Value;
+                var title = Regex.Replace(Json.S(d, "all_title"), "</?font[^>]*>", "");
+                var inLib = store.Ready ? store.FindByPlatform("cctv", vid) : null;
+                res.Items.Add(new
+                {
+                    provider = "cctv",
+                    platform = "cctv",
+                    platformVideoId = vid,
+                    canonicalUrl = urllink,
+                    title = title,
+                    creatorName = Json.S(d, "channel"),
+                    publishedAt = Json.S(d, "uploadtime"),
+                    durationSeconds = Json.I(d, "durations"),
+                    description = "",
+                    thumbnailUrl = Json.S(d, "imglink"),
+                    inLibrary = inLib != null, libraryId = inLib != null ? inLib.Id : null
+                });
+            }
+            return res;
         }
 
         void HandleVideoList(HttpListenerContext ctx)
@@ -1888,6 +1995,8 @@ namespace ShiDang
                 check("bv2av known pair", VideoMeta.Bv2Av("BV1xx411c7m9") == 7);
                 check("bv2av another pair", VideoMeta.Bv2Av("BV1GJ411x7h7") == 80433022);
                 check("bv2av invalid rejected", VideoMeta.Bv2Av("BV0000000000") == -1 && VideoMeta.Bv2Av("av123") == -1);
+                check("parse cctv vide", VideoLinks.TryParse("https://tv.cctv.com/2022/09/23/VIDEz8EmdDvdClRNjbo5Eb7O220923.shtml", out p, out v, out c) && p == "cctv" && v == "VIDEz8EmdDvdClRNjbo5Eb7O220923");
+                check("parse cctv v-subdomain", VideoLinks.TryParse("https://v.cctv.com/2023/01/01/VIDEabcd1234EFGH5678.shtml", out p, out v, out c) && p == "cctv" && v == "VIDEabcd1234EFGH5678");
             }
             catch (Exception ex)
             {

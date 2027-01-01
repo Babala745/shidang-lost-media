@@ -1791,7 +1791,7 @@ function extractUrl(t){ // 分享文本自动提取：App 分享常带前后缀�
   return m?m[0]:String(t||"").trim();
 }
 function videoPlatformLabel(p){
-  var m={youtube:"YouTube",vimeo:"Vimeo",bilibili:"B站",douyin:"抖音",kuaishou:"快手",ixigua:"西瓜",tencentvideo:"腾讯视频",youku:"优酷",iqiyi:"爱奇艺",internetarchive:"Internet Archive",web:"网页"};
+  var m={youtube:"YouTube",vimeo:"Vimeo",bilibili:"B站",douyin:"抖音",kuaishou:"快手",ixigua:"西瓜",tencentvideo:"腾讯视频",youku:"优酷",iqiyi:"爱奇艺",internetarchive:"Internet Archive",cctv:"央视网",web:"网页"};
   return m[p]||p||"";
 }
 function videoStatusLabel(st){
@@ -2580,7 +2580,7 @@ function homeCards(m){
     +'<div style="border:1px solid var(--line2);border-radius:6px;padding:14px 16px;background:var(--panel2)">'
     +cap("🎬 "+T("视频考古"))
     +desc(T("把视频链接变成带证据链的档案：导入 YouTube / B站 / 优酷 / archive.org 等链接（支持整段分享文本与 b23 等短链），检查可用性、登记 Wayback 历史与人工证据、导出报告；也可直接搜索 IA 馆藏视频。"))
-    +chips([[T("搜 IA 视频「音乐」"),"音乐"],[T("浏览本地视频库"),"_lib_"],[T("打开知名案例"),"@notable"]])
+    +chips([[T("搜 IA 视频「音乐」"),"音乐"],[T("搜 CCTV 节目库：典籍里的中国"),"典籍里的中国"],[T("浏览本地视频库"),"_lib_"],[T("打开知名案例"),"@notable"]])
     +feats([T("链接导入"),T("状态检查"),T("证据登记"),T("存档页面"),T("批量导入"),T("导出报告")])
     +'</div></div>';
 }
@@ -3121,6 +3121,8 @@ var EN={
  "下载失败：":"Download failed: ",
  "下载失败":"Download failed",
  "资产":"Assets",
+ "搜 CCTV 节目库：典籍里的中国":"Search CCTV library: China in Classics",
+ "央视网":"CCTV.com",
  "快照哨兵监控":"snapshot sentinels",
  "AI 解析筛选":"AI query parsing",
  "快照对比":"snapshot diff",
