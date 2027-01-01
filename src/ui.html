@@ -1772,6 +1772,10 @@ function renderAiSources(){
 
 /* ---------------- 视频考古 ---------------- */
 var videoSeq=0; // 竞态防护：慢响应不得覆盖新请求的渲染
+function extractUrl(t){ // 分享文本自动提取：App 分享常带前后缀文字，抽出第一个网址
+  var m=String(t||"").match(/https?:\/\/[^\s"'<>（）《》【】「」『』），。；！？、]+/i);
+  return m?m[0]:String(t||"").trim();
+}
 function videoPlatformLabel(p){
   var m={youtube:"YouTube",vimeo:"Vimeo",bilibili:"B站",douyin:"抖音",kuaishou:"快手",ixigua:"西瓜",tencentvideo:"腾讯视频",youku:"优酷",iqiyi:"爱奇艺",internetarchive:"Internet Archive",web:"网页"};
   return m[p]||p||"";
@@ -1788,7 +1792,8 @@ function videoStatusClass(st){
 }
 function runVideo(){
   S.q=($("q").value||"").trim(); MODEQ[S.mode]=S.q;
-  if(S.q && /^https?:\/\//i.test(S.q)){ videoImportUrl(S.q); return; }
+  var u=extractUrl(S.q);
+  if(/^https?:\/\//i.test(u)){ S.q=u; $("q").value=u; MODEQ[S.mode]=u; videoImportUrl(u); return; }
   if(S.q){ videoSearch(S.q,1); return; }
   videoLoad(1);
 }
@@ -1904,10 +1909,11 @@ function videoShowDetail(id){
       h+='<div class="dsec">证据 · '+ev.length+'</div><div style="font-size:11px;line-height:1.8">'
         +ev.slice(0,12).map(function(e){return '<div class="mono">'+esc(e.capturedAt)+' · '+esc(e.evidenceType)+' · '+esc(e.notes)+'</div>';}).join("")+'</div>';
     }
-    // 操作：视频不在可用态时提供 IA 镜像反查；任何状态都可人工登记证据
+    // 操作：视频不在可用态时提供 IA 镜像反查；存档页面（浏览器下载 HTML，像存HTML一样）；人工登记证据
     if(v.status&&v.status!=="Available")
       h+='<div style="margin-top:8px"><button class="btn btn-quiet" data-vmirror="'+esc(v.id)+'" title="拿标题/作者去 Internet Archive 反查可能的镜像条目">用标题在 IA 搜镜像</button></div>';
-    h+='<div style="margin-top:6px"><button class="btn btn-quiet" data-vev="'+esc(v.id)+'">＋ 登记证据</button></div>';
+    h+='<div style="margin-top:6px"><a class="btn btn-quiet" href="/api/video/archive?id='+esc(v.id)+'" title="抓取视频页面并保存为本地 HTML 文件（证据存档，不下载视频媒体）">存档页面</a>'
+      +'<button class="btn btn-quiet" data-vev="'+esc(v.id)+'" style="margin-left:6px">＋ 登记证据</button></div>';
     $("dBody").innerHTML=h;
   }).catch(function(e){toast("详情读取失败："+e.message,true);});
 }
@@ -1961,7 +1967,7 @@ function videoImportUrl(url){
     .catch(function(e){ toast("导入失败："+e.message,true); });
 }
 $("videoImport").onclick=function(){
-  var u=($("q").value||"").trim();
+  var u=extractUrl(($("q").value||"").trim());
   if(!/^https?:\/\//i.test(u)) u=prompt("粘贴视频链接（YouTube / B站 / Vimeo / archive.org 等）","");
   if(u===null)return;
   u=(u||"").trim(); if(!u)return;
@@ -3314,6 +3320,7 @@ var EN={
  "登记证据":"Add evidence",
  "＋ 登记证据":"＋ Add evidence",
  "用标题在 IA 搜镜像":"Search IA mirrors by title",
+ "存档页面":"Archive page",
  "保存":"Save",
  "证据说明不能为空":"Evidence note is required",
  "证据已登记":"Evidence added",

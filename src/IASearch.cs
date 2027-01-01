@@ -2986,7 +2986,7 @@ namespace ShiDang
                     || path == "/api/config" || path == "/api/watch" || path == "/api/cases" || path == "/api/library"
                     || path == "/api/expand" || path == "/api/meta"
                     || path == "/api/video/providers" || path == "/api/video/list" || path == "/api/video/detail"
-                    || path == "/api/video/search" || path == "/api/video/export")
+                    || path == "/api/video/search" || path == "/api/video/export" || path == "/api/video/archive")
                 {
                     var site = ctx.Request.Headers["Sec-Fetch-Site"];
                     if (!string.IsNullOrEmpty(site) &&
@@ -3071,6 +3071,7 @@ namespace ShiDang
                 case "/api/video/export": HandleVideoExport(ctx); break;
                 case "/api/video/check": await HandleVideoCheck(ctx).ConfigureAwait(false); break;
                 case "/api/video/evidence/add": HandleVideoEvidenceAdd(ctx); break;
+                case "/api/video/archive": HandleVideoArchive(ctx); break;
                 case "/api/search": await HandleSearch(ctx).ConfigureAwait(false); break;
                 case "/api/item": await HandleItem(ctx).ConfigureAwait(false); break;
                 case "/api/related": await HandleRelated(ctx).ConfigureAwait(false); break;

@@ -479,11 +479,34 @@ namespace ShiDang
 
     internal static class VideoLinks
     {
+        // 分享文本自动提取：App 分享常带前后缀文字（【标题】 https://b23.tv/xx 「评论」），
+        // 抽出第一个 http(s) 网址再解析，用户不用手动删除文字
+        public static string ExtractUrl(string text)
+        {
+            var s = (text ?? "").Trim();
+            if (s.IndexOf("http", StringComparison.OrdinalIgnoreCase) < 0) return s;
+            var m = Regex.Match(s, @"https?://[^\s""'<>（）《》【】「」『』），。；！？、]+", RegexOptions.IgnoreCase);
+            return m.Success && m.Value.Length > 11 ? m.Value : s;
+        }
+
+        // 常见分享短链域：识别为 web 时先展开重定向再解析（302 目标即正式页）
+        static readonly string[] ShortLinkHosts = { "b23.tv", "v.douyin.com", "t.cn", "url.cn", "dwz.cn", "m.tb.cn" };
+
+        public static bool IsShareShortLink(string url)
+        {
+            Uri u;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out u)) return false;
+            var host = (u.Host ?? "").ToLowerInvariant();
+            foreach (var h in ShortLinkHosts)
+                if (host == h || host.EndsWith("." + h, StringComparison.Ordinal)) return true;
+            return false;
+        }
+
         // 返回平台 + 平台视频 ID + 规范 URL；无法识别时 platform="web"
         public static bool TryParse(string input, out string platform, out string platformVideoId, out string canonicalUrl)
         {
             platform = "web"; platformVideoId = ""; canonicalUrl = "";
-            var orig = (input ?? "").Trim();
+            var orig = ExtractUrl((input ?? "").Trim());
             if (orig.Length == 0) return false;
 
             // 优酷裸 ID（先于 URL 前缀补全，避免 "https://" 破坏锚定）：粘贴 "id_XMjQ4Mzc2NDI4" /
@@ -665,6 +688,34 @@ namespace ShiDang
                     return "ERR|" + ex.Message;
                 }
             }
+        }
+
+        // 跟随重定向拿最终 URL（分享短链 b23.tv / v.douyin.com 等的正式页）；失败返回 ""
+        public static string ResolveRedirect(string url, int timeoutMs)
+        {
+            using (var cts = new CancellationTokenSource(timeoutMs))
+            {
+                try
+                {
+                    using (var req = new HttpRequestMessage(HttpMethod.Get, url))
+                    {
+                        var resp = SharedHttp().SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).GetAwaiter().GetResult();
+                        return resp.RequestMessage != null && resp.RequestMessage.RequestUri != null
+                            ? resp.RequestMessage.RequestUri.ToString() : "";
+                    }
+                }
+                catch (Exception ex) { Log.Warn("短链展开失败：" + ex.Message); return ""; }
+            }
+        }
+
+        // 抓页面 HTML（2xx 返回 body，否则 null）——供"存档页面"下载流使用
+        public static string FetchPage(string url, int timeoutMs)
+        {
+            var r = GetUrl(url, timeoutMs);
+            if (r.StartsWith("ERR|")) { Log.Warn("页面抓取失败：" + r.Substring(4)); return null; }
+            var sep = r.IndexOf('|');
+            if (sep <= 0 || r.Substring(0, sep).StartsWith("2") == false) return null;
+            return r.Substring(sep + 1);
         }
 
         // 查 Wayback 是否有该页面快照。返回快照 URL（无则空）；查询失败时 error 非空——
@@ -932,6 +983,45 @@ namespace ShiDang
             catch (Exception ex) { Log.Warn("Wayback 证据登记失败：" + ex.Message); }
         }
 
+        // 浏览器直接存档视频页面：GET /api/video/archive?id=<videoId>——同网页回溯的"存HTML"，
+        // 页面 HTML 以下载流交给浏览器保存；同 URL 去重登记为 page_archive 资产（证据，非媒体下载）
+        void HandleVideoArchive(HttpListenerContext ctx)
+        {
+            var store = VideoDb();
+            if (!store.Ready) { SendJson(ctx, new { ok = false, message = "视频库不可用：" + (store.LastError ?? "") }, 500); return; }
+            var id = QS(ctx, "id").Trim();
+            var v = store.Load(id);
+            if (v == null) { SendJson(ctx, new { ok = false, message = "未找到该视频" }, 404); return; }
+            Uri uu;
+            if (!Uri.TryCreate(v.CanonicalUrl, UriKind.Absolute, out uu) || (uu.Scheme != "http" && uu.Scheme != "https"))
+            { SendJson(ctx, new { ok = false, message = "链接无效：" + v.CanonicalUrl }, 400); return; }
+            var html = VideoMeta.FetchPage(v.CanonicalUrl, 20000);
+            if (html == null) { SendJson(ctx, new { ok = false, message = "页面抓取失败（网络或非 2xx）" }, 502); return; }
+            var name = ((uu.Host ?? "page") + uu.AbsolutePath).Trim('/');
+            if (name.Length == 0 || name.IndexOf('.') < 0) name += ".html";
+            else if (!name.EndsWith(".html", StringComparison.OrdinalIgnoreCase)) name = name.Replace('/', '_') + ".html";
+            if (name.Length > 90) name = name.Substring(name.Length - 90);
+            foreach (var ch in Path.GetInvalidFileNameChars()) name = name.Replace(ch, '_');
+            ctx.Response.StatusCode = 200;
+            ctx.Response.ContentType = "text/html; charset=utf-8";
+            ctx.Response.Headers["Content-Disposition"] = "attachment; filename=\"" + name + "\"";
+            var bytes = Encoding.UTF8.GetBytes(html);
+            ctx.Response.ContentLength64 = bytes.Length;
+            ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+            ctx.Response.OutputStream.Close();
+            try
+            {
+                if (!store.HasAsset(v.Id, "page_archive", v.CanonicalUrl))
+                    store.AddAsset(new VideoAssetRec
+                    {
+                        VideoId = v.Id, AssetType = "page_archive", OriginalUrl = v.CanonicalUrl, MimeType = "text/html",
+                        SourceType = "page_snapshot", AcquisitionMethod = "browser_download", PermissionStatus = "Unknown",
+                        LicenseInfo = "page HTML snapshot for evidence only; media not downloaded"
+                    });
+            }
+            catch (Exception ex) { Log.Warn("存档资产登记失败：" + ex.Message); }
+        }
+
         // 手动登记证据：人工考古发现（CDX 时间戳、协议条款摘录、接口探测结论等）进入证据链，
         // 与自动抓取的证据同等对待（自动 CapturedAt + ContentHash），导出报告会带上
         void HandleVideoEvidenceAdd(HttpListenerContext ctx)
@@ -1078,13 +1168,23 @@ namespace ShiDang
             public string Url = "";
         }
 
-        // 导入单条链接（同步）：解析 → 抓元数据 → 入库 → 登记证据/资产
+        // 导入单条链接（同步）：解析（自动提取分享文本中的网址）→ 短链展开 → 抓元数据 → 入库 → 登记证据/资产
         ImportOutcome ImportOneUrl(VideoStore store, string url)
         {
             var o = new ImportOutcome { Url = url };
             if (string.IsNullOrWhiteSpace(url)) { o.Message = "链接为空"; return o; }
             string platform, vid, canonical;
             if (!VideoLinks.TryParse(url, out platform, out vid, out canonical)) { o.Message = "无法解析链接"; return o; }
+            // 分享短链（b23.tv / v.douyin.com 等）展开成正式页再解析；展开失败保持原样（web 兜底，诚实入库）
+            if (platform == "web" && VideoLinks.IsShareShortLink(canonical))
+            {
+                var final = VideoMeta.ResolveRedirect(canonical, 10000);
+                string p2, v2, c2;
+                if (!string.IsNullOrEmpty(final) && VideoLinks.TryParse(final, out p2, out v2, out c2) && p2 != "web")
+                {
+                    platform = p2; vid = v2; canonical = c2;
+                }
+            }
             var meta = VideoMeta.Fetch(platform, vid, canonical);
             var rec = store.Upsert(new VideoRec
             {
@@ -1339,6 +1439,8 @@ namespace ShiDang
                 check("parse youku bare id", VideoLinks.TryParse("id_XMjQ4Mzc2NDI4", out p, out v, out c) && p == "youku" && v == "XMjQ4Mzc2NDI4" && c == "https://v.youku.com/v_show/id_XMjQ4Mzc2NDI4.html");
                 check("parse youku plain number", VideoLinks.TryParse("id_62094107", out p, out v, out c) && p == "youku" && v == "62094107");
                 check("parse youku not base64 num", !VideoLinks.TryParse("XZzz99999abcd", out p, out v, out c) || p != "youku");
+                check("parse shared text with prefix", VideoLinks.TryParse("【高清】我的视频 https://v.youku.com/v_show/id_XMjQ4Mzc2NDI4.html 「来自抖音」", out p, out v, out c) && p == "youku" && v == "XMjQ4Mzc2NDI4");
+                check("parse b23 short link as web", VideoLinks.TryParse("看看这个 https://b23.tv/BV1GJ411x7h7", out p, out v, out c) && p == "web" && c.Contains("b23.tv"));
                 check("csv plain", CsvCell("abc") == "abc");
                 check("csv comma", CsvCell("a,b") == "\"a,b\"");
                 check("csv quote", CsvCell("a\"b") == "\"a\"\"b\"");
