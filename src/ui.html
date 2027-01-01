@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>拾档 · 失传媒体检索工作台</title>
+<title>拾档 · 失传媒体考古工作台</title>
 <style>
 :root{
   --win:#ececea; --panel:#ffffff; --panel2:#f6f6f4; --panel3:#efefec;
@@ -57,6 +57,7 @@ a:hover{text-decoration:underline}
 }
 .iconbtn:hover{background:var(--panel2);border-color:var(--line)}
 .iconbtn svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.tabs svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px;margin-right:3px}
 .ver{font:11px/1 var(--mono);color:var(--faint);padding:0 4px}
 
 /* ---------- toolbar ---------- */
@@ -496,16 +497,17 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
 
 <header class="titlebar">
   <span class="logo"></span>
-  <div class="brand"><b>拾档</b><span>失传媒体检索工作台</span></div>
+  <div class="brand"><b>拾档</b><span>失传媒体考古工作台</span></div>
   <nav class="tabs" id="modeTabs" role="tablist">
-    <button role="tab" data-mode="wayback" aria-selected="true">网页回溯</button>
-    <button role="tab" data-mode="archive" aria-selected="false">档案检索</button>
-    <button role="tab" data-mode="video" aria-selected="false">视频考古</button>
+    <button role="tab" data-mode="wayback" aria-selected="true"><svg viewBox="0 0 24 24"><path d="M3 4v5h5"/><path d="M3.5 13a9 9 0 1 0 2.6-7.6L3 8"/><path d="M12 8v5l3.5 2"/></svg>网页回溯</button>
+    <button role="tab" data-mode="archive" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5"/></svg>档案检索</button>
+    <button role="tab" data-mode="video" aria-selected="false"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="14" height="14" rx="2"/><path d="M17 10l4-3v10l-4-3"/></svg>视频考古</button>
   </nav>
   <div class="title-right">
     <button class="btn btn-quiet" id="caseBtn" style="height:26px">线索板 <span id="caseCount" style="font:10.5px var(--mono);color:var(--faint)">0</span></button>
     <button class="btn btn-quiet" id="watchBtn" style="height:26px">哨兵 <span id="watchCount" style="font:10.5px var(--mono);color:var(--faint)">0</span></button>
     <button class="btn btn-quiet" id="libBtn" style="height:26px">收藏/历史</button>
+    <span class="sep" style="height:18px"></span>
     <span class="ver" id="verChip">v1.0.0</span>
     <button class="iconbtn" id="themeBtn" title="切换明暗">
       <svg viewBox="0 0 24 24"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.6 6.6 0 0 0 9.8 9.8Z"/></svg>
@@ -821,6 +823,11 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
     </div>
 
     <div class="sect">关于</div>
+    <p class="hint" style="line-height:1.8">
+      拾档是失传媒体考古工作台，三大模块：<b>档案检索</b>（Internet Archive 中文检索）、
+      <b>网页回溯</b>（Wayback 历史快照与站史考古）、<b>视频考古</b>（视频链接入库、可用性检查与证据链），
+      配套线索板、哨兵与收藏历史。
+    </p>
     <p class="hint" style="line-height:1.8">
       拾档仅做检索、排序与呈现，不存储或转存原文。数据来自 Internet Archive 公开接口；
       全文检索覆盖其已 OCR 的文本，借阅受限条目仅有元数据。
@@ -2032,6 +2039,13 @@ $("vimpGo").onclick=function(){ var t=$("vimpText").value; closeVimp(); videoImp
 $("videoExportGo").onclick=videoExport;
 $("videoRefresh").onclick=function(){ $("q").value=""; S.q=""; MODEQ[S.mode]=""; videoLoad(1); };
 document.addEventListener("click",function(e){
+  var hd=e.target.closest("[data-hdemo]");
+  if(hd){
+    var f=hd.getAttribute("data-hdemo");
+    if(f==="_lib_"){ $("q").value=""; S.q=""; MODEQ[S.mode]=""; videoLoad(1); }
+    else { $("q").value=f; S.q=f; MODEQ[S.mode]=f; if(S.mode==="video")runVideo(); else run("normal"); }
+    return;
+  }
   var b=e.target.closest("[data-vdetail]"); if(b){ videoShowDetail(b.getAttribute("data-vdetail")); return; }
   var c=e.target.closest("[data-vcheck]"); if(c){ videoCheck(c.getAttribute("data-vcheck")); return; }
   var a=e.target.closest("[data-vadd]"); if(a){ videoImportUrl(a.getAttribute("data-vadd")); return; }
@@ -2473,6 +2487,38 @@ $("wbExport").onclick=function(){
 };
 
 /* ---------------- mode ---------------- */
+/* ---------------- 工作台导航卡：每个模块的空态即自我介绍 + 可点击示例 ---------------- */
+function homeCards(m){
+  var cap=function(t){return '<div style="font-size:12.5px;font-weight:bold;margin-bottom:5px">'+t+'</div>';};
+  var desc=function(t){return '<div style="color:var(--ink2);font-size:11.5px;line-height:1.7;margin-bottom:9px">'+t+'</div>';};
+  var chips=function(arr){return '<div>'+arr.map(function(c){return '<button class="btn btn-quiet" data-hdemo="'+esc(c[1])+'" style="margin:2px 6px 2px 0">'+esc(c[0])+'</button>';}).join("")+'</div>';};
+  var feats=function(arr){return '<div style="color:var(--muted);font-size:10.5px;line-height:1.8;margin-top:8px">'+arr.map(function(f){return '<span style="margin-right:10px">'+f+'</span>';}).join("")+'</div>';};
+  if(m==="wayback"){
+    return '<div style="display:grid;grid-template-columns:1fr;gap:10px;max-width:720px">'
+      +'<div style="border:1px solid var(--line2);border-radius:6px;padding:14px 16px;background:var(--panel2)">'
+      +cap("⏪ "+T("网页回溯"))
+      +desc(T("输入域名或网址，查它在 Wayback Machine 里的全部历史快照：什么时候上线、改过多少版、什么时候消失。支持按主题找站、年份区间、文件类型筛选，发现快照可一键存 HTML 或直接下载。"))
+      +chips([[T("查 example.com 的历史"),"example.com"],[T("查 bilibili.com 的历史"),"https://www.bilibili.com"],[T("按主题找站：音乐"),"音乐"]])
+      +feats([T("快照哨兵监控"),T("AI 解析筛选"),T("快照对比"),T("存 HTML")])
+      +'</div></div>';
+  }
+  if(m==="archive"){
+    return '<div style="display:grid;grid-template-columns:1fr;gap:10px;max-width:720px">'
+      +'<div style="border:1px solid var(--line2);border-radius:6px;padding:14px 16px;background:var(--panel2)">'
+      +cap("📚 "+T("档案检索"))
+      +desc(T("用中文检索 Internet Archive 的海量馆藏（元数据 + OCR 全文）：旧报纸、画报、书刊、录音、影片；支持简繁变体、跨语言召回与 AI 辅助理解。"))
+      +chips([[T("搜「民国 画报」"),"民国 画报"],[T("搜「上海 电影院」"),"上海 电影院"],[T("搜「自然灾害 老照片」"),"自然灾害 老照片"]])
+      +feats([T("AI 辅助检索"),T("筛选/分面"),T("合并版本"),T("线索板/收藏")])
+      +'</div></div>';
+  }
+  return '<div style="display:grid;grid-template-columns:1fr;gap:10px;max-width:720px">'
+    +'<div style="border:1px solid var(--line2);border-radius:6px;padding:14px 16px;background:var(--panel2)">'
+    +cap("🎬 "+T("视频考古"))
+    +desc(T("把视频链接变成带证据链的档案：导入 YouTube / B站 / 优酷 / archive.org 等链接（支持整段分享文本与 b23 等短链），检查可用性、登记 Wayback 历史与人工证据、导出报告；也可直接搜索 IA 馆藏视频。"))
+    +chips([[T("搜 IA 视频「音乐」"),"音乐"],[T("浏览本地视频库"),"_lib_"]])
+    +feats([T("链接导入"),T("状态检查"),T("证据登记"),T("存档页面"),T("批量导入"),T("导出报告")])
+    +'</div></div>';
+}
 function setMode(m){
   if(S.mode&&$("q"))MODEQ[S.mode]=$("q").value;
   S.mode=m;
@@ -2495,8 +2541,7 @@ function setMode(m){
   if(m==="wayback"||m==="video")hideDetail();
   $("q").placeholder=m==="wayback"?T("网址 / 域名，或关键词（按主题找站），例如 example.com、音乐"):(m==="video"?T("输入关键词搜索 Internet Archive 视频，或粘贴 YouTube / B站 / Vimeo / archive.org 链接导入"):T("输入中文关键词，例如：民国 画报 / 上海 电影院"));
   $("notice").innerHTML="";$("aiPane").innerHTML="";$("countChip").textContent="";
-  $("tablewrap").innerHTML='<div class="state" id="state"><h3>等待检索</h3><p>'+
-    (m==="wayback"?"输入域名或网址，查询它在 Wayback 中的历史快照。":(m==="video"?"输入关键词搜索 Internet Archive 视频，或粘贴视频链接导入；搜索框为空时显示本地视频库。":"输入关键词，检索 archive.org 的元数据与 OCR 全文。"))+'</p></div>'
+  $("tablewrap").innerHTML='<div class="state" id="state" style="text-align:left">'+homeCards(m)+'</div>'
     +'<table class="grid" id="grid" style="display:none"><colgroup><col><col style="width:70px"><col style="width:76px"><col style="width:74px"><col style="width:104px"></colgroup><thead id="thead"></thead><tbody id="tbody"></tbody></table>'
     +'<div id="wbView" style="display:none"></div><div id="videoView" style="display:none"></div>';
   S.loading=false;
@@ -2981,6 +3026,32 @@ function isEn(){return langCode()==="en";}
 var EN={
  "拾档":"ShiDang",
  "失传媒体检索工作台":"lost media research workbench",
+ "失传媒体考古工作台":"lost media archaeology workbench",
+ "输入域名或网址，查它在 Wayback Machine 里的全部历史快照：什么时候上线、改过多少版、什么时候消失。支持按主题找站、年份区间、文件类型筛选，发现快照可一键存 HTML 或直接下载。":"Type a domain or URL to see all its Wayback Machine snapshots: when it appeared, how it changed, when it vanished. Topic-based site finding, year range and file type filters; snapshots can be saved as HTML or downloaded directly.",
+ "用中文检索 Internet Archive 的海量馆藏（元数据 + OCR 全文）：旧报纸、画报、书刊、录音、影片；支持简繁变体、跨语言召回与 AI 辅助理解。":"Search Internet Archive collections in Chinese (metadata + OCR full text): old newspapers, pictorials, books, audio, films; simplified/traditional variants, cross-language recall and AI-assisted understanding.",
+ "把视频链接变成带证据链的档案：导入 YouTube / B站 / 优酷 / archive.org 等链接（支持整段分享文本与 b23 等短链），检查可用性、登记 Wayback 历史与人工证据、导出报告；也可直接搜索 IA 馆藏视频。":"Turn video links into evidence-backed records: import YouTube / Bilibili / Youku / archive.org links (full share text and short links supported), check availability, log Wayback history and manual evidence, export reports; IA video search included.",
+ "查 example.com 的历史":"History of example.com",
+ "查 bilibili.com 的历史":"History of bilibili.com",
+ "按主题找站：音乐":"Find sites by topic: music",
+ "搜「民国 画报」":"Search \"民国 画报\"",
+ "搜「上海 电影院」":"Search \"上海 电影院\"",
+ "搜「自然灾害 老照片」":"Search \"自然灾害 老照片\"",
+ "搜 IA 视频「音乐」":"Search IA videos \"music\"",
+ "浏览本地视频库":"Browse local video library",
+ "快照哨兵监控":"snapshot sentinels",
+ "AI 解析筛选":"AI query parsing",
+ "快照对比":"snapshot diff",
+ "存 HTML":"save HTML",
+ "AI 辅助检索":"AI-assisted search",
+ "筛选/分面":"filters / facets",
+ "合并版本":"merge duplicates",
+ "线索板/收藏":"clue board / library",
+ "链接导入":"link import",
+ "状态检查":"availability checks",
+ "证据登记":"manual evidence",
+ "存档页面":"archive page",
+ "批量导入":"batch import",
+ "导出报告":"export reports",
  "档案检索":"Archive",
  "网页回溯":"Wayback",
  "线索板":"Clue board",
