@@ -104,17 +104,19 @@ namespace ShiDang
     }
 
     // 失传媒体中文维基（lostmedia.wikidot.com）联动：
-    // 公开匿名接口限制（XML-RPC 需 API key），改用官方 sitemap.xml（3761 URL / 2595 条目）
-    // + 站内资讯页（list:found / found-list:20xx）的中文标题↔slug 映射，零凭据、可缓存
+    // 首选公开全文检索 API（wikit.unitreaty.org，data.lostmedia.cn 的搜索后端；支持正文/标签/作者/日期），
+    // 失败则降级为官方 sitemap.xml（3761 URL / 2595 条目）+ 站内资讯页中文标题↔slug 映射，零凭据
     internal static class LostMediaWiki
     {
         const string Base = "https://lostmedia.wikidot.com/";
+        const string SearchApi = "https://wikit.unitreaty.org/wikidot/search";
+        const string DefaultTags = "-admin -component -template -工房";
         static readonly object Gate = new object();
         static readonly Dictionary<string, string> Titles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         static readonly List<Dictionary<string, object>> Entries = new List<Dictionary<string, object>>();
         static DateTime IndexAt = DateTime.MinValue;
 
-        static readonly Regex SlugOk = new Regex(@"^[a-z0-9][a-z0-9\-_]{0,90}$", RegexOptions.IgnoreCase);
+        static readonly Regex SlugOk = new Regex(@"^[a-z0-9][a-z0-9\-_]{0,90}(?::[a-z0-9][a-z0-9\-_]{0,90})?$", RegexOptions.IgnoreCase);
         static readonly Regex LocRx = new Regex(@"<loc>\s*https?://lostmedia\.wikidot\.com/([^<]+?)\s*</loc>(?:\s*<lastmod>([^<]+)</lastmod>)?", RegexOptions.IgnoreCase);
         static readonly Regex LinkRx = new Regex(@"<a[^>]+href=""(?:https?://lostmedia\.wikidot\.com)?/([a-z0-9\-_]+)""[^>]*>([\s\S]*?)</a>", RegexOptions.IgnoreCase);
         static readonly Regex VideoLinkRx = new Regex(@"https?://(?:[a-z0-9\-]+\.)?(?:bilibili\.com/video/|b23\.tv/|youtube\.com/watch|youtu\.be/|archive\.org/details/|v\.qq\.com/x/cover/|cctv\.com/\d{4}/\d{2}/\d{2}/VIDE|cntv\.cn/\d{4}/\d{2}/\d{2}/VIDE)[^\s""<>\]\)]+", RegexOptions.IgnoreCase);
@@ -186,25 +188,82 @@ namespace ShiDang
             }
         }
 
-        public static List<Dictionary<string, object>> Search(string q, int page, int pageSize, out int total)
+        // 全文检索（正文/标题/标签/作者/时间范围），数据源为维基数据库公开搜索服务；
+        // 不可用时降级到 sitemap 标题索引。返回 source 标明当前链路
+        public static List<Dictionary<string, object>> Search(string q, int page, int pageSize,
+            string tags, string author, string dateFrom, string dateTo, out int total, out string source)
         {
+            total = 0;
+            source = "sitemap";
+            var urlBase = SearchApi + "?wiki=lostmedia&q=" + Uri.EscapeDataString(q ?? "")
+                + "&author=" + Uri.EscapeDataString(author ?? "")
+                + "&tags=" + Uri.EscapeDataString(string.IsNullOrWhiteSpace(tags) ? DefaultTags : tags)
+                + "&datefrom=" + Uri.EscapeDataString(dateFrom ?? "")
+                + "&dateto=" + Uri.EscapeDataString(dateTo ?? "") + "&page=";
+            // API 每页 10 条；按前端 pageSize 聚合若干 API 页，保持前端分页不变
+            int apiPage = (page - 1) * Math.Max(1, (int)Math.Ceiling(pageSize / 10.0)) + 1;
+            var list = new List<Dictionary<string, object>>();
+            bool ok = false;
+            for (int k = 0; k < 4 && list.Count < pageSize; k++, apiPage++)
+            {
+                var raw = VideoMeta.HttpGet(urlBase + apiPage.ToString(CultureInfo.InvariantCulture), 25000);
+                var p = raw.Split(new[] { '|' }, 2);
+                if (p[0] != "200" || p.Length < 2) break;
+                var root = Json.Obj(p[1]);
+                var arr = root == null ? null : Json.A(root, "results");
+                if (arr == null) break;
+                ok = true;
+                int t, tp;
+                if (int.TryParse(Json.S(root, "total_results"), out t)) total = t;
+                bool lastPage = int.TryParse(Json.S(root, "total_pages"), out tp) && apiPage >= tp;
+                foreach (var o in arr)
+                {
+                    var d = Json.D(o);
+                    if (d == null) continue;
+                    var link = Json.S(d, "url");
+                    var slug = link.TrimEnd('/').Split('/').LastOrDefault() ?? "";
+                    if (!ValidSlug(slug)) continue;
+                    var item = new Dictionary<string, object>
+                    {
+                        { "slug", slug },
+                        { "title", Json.S(d, "title") },
+                        { "hasChineseTitle", true },
+                        { "updated", Json.S(d, "lastmod") },
+                        { "created", Json.S(d, "created_at") },
+                        { "url", link },
+                        { "excerpt", StripTags(Json.S(d, "content")) },
+                        { "source", "fulltext" }
+                    };
+                    object tv, av, cv;
+                    if (d.TryGetValue("tags", out tv)) item["tags"] = tv;
+                    if (d.TryGetValue("rating", out av)) item["rating"] = av;
+                    if (d.TryGetValue("comments", out cv)) item["comments"] = cv;
+                    list.Add(item);
+                }
+                if (arr.Length == 0 || lastPage) break;
+            }
+            if (ok)
+            {
+                source = "fulltext";
+                return list.Take(pageSize).ToList();
+            }
+
+            // 降级：sitemap 标题索引
             EnsureIndex(false);
-            var list = Entries;
+            var entries = Entries;
             if (!string.IsNullOrWhiteSpace(q))
             {
                 var needle = q.Trim();
-                list = Entries.Where(e =>
+                entries = Entries.Where(e =>
                     e["title"].ToString().IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
                     || e["slug"].ToString().IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
             }
             else
             {
-                // 无关键词时按最近更新排序（考古线索优先看最新）
-                list = Entries.OrderByDescending(e => e["updated"].ToString()).ToList();
+                entries = Entries.OrderByDescending(e => e["updated"].ToString()).ToList();
             }
-            total = list.Count;
-            var skip = (page - 1) * pageSize;
-            return list.Skip(skip).Take(pageSize).ToList();
+            total = entries.Count;
+            return entries.Skip((page - 1) * pageSize).Take(pageSize).ToList();
         }
 
         public static Dictionary<string, object> Entry(string slug)
@@ -1633,7 +1692,7 @@ namespace ShiDang
             catch (Exception ex) { SendJson(ctx, new { ok = false, message = ex.Message }, 500); }
         }
 
-        // 失传媒体中文维基：sitemap 条目索引 + 中文标题搜索
+        // 失传媒体中文维基：全文检索（正文/标题/标签/作者/日期），失败降级 sitemap 索引
         void HandleLostMediaSearch(HttpListenerContext ctx)
         {
             try
@@ -1642,8 +1701,10 @@ namespace ShiDang
                 int page = Math.Max(1, Math.Min(200, int.TryParse(QS(ctx, "page"), out var pg) ? pg : 1));
                 int size = Math.Max(1, Math.Min(60, int.TryParse(QS(ctx, "pageSize"), out var ps) ? ps : 24));
                 int total;
-                var items = LostMediaWiki.Search(q, page, size, out total);
-                SendJson(ctx, new { ok = true, total = total, page = page, pageSize = size, q = q, items = items });
+                string source;
+                var items = LostMediaWiki.Search(q, page, size, QS(ctx, "tags"), QS(ctx, "author"),
+                    QS(ctx, "datefrom"), QS(ctx, "dateto"), out total, out source);
+                SendJson(ctx, new { ok = true, total = total, page = page, pageSize = size, q = q, source = source, items = items });
             }
             catch (Exception ex) { SendJson(ctx, new { ok = false, message = ex.Message }, 500); }
         }
@@ -2303,7 +2364,7 @@ namespace ShiDang
                 int colFound;
                 var cols = CctvCatalog.Parse("{\"response\":{\"numFound\":350,\"docs\":[{\"column_name\":\"新闻联播\",\"channel_name\":\"CCTV-1 综合\",\"lastVIDE\":{\"videoUrl\":\"https://tv.cctv.com/2026/12/31/VIDE1.shtml\"}}]}}", out colFound);
                 check("cctv catalog parse", colFound == 350 && cols.Count == 1 && cols[0]["name"].ToString() == "新闻联播" && cols[0]["lastVideoUrl"].ToString().EndsWith("VIDE1.shtml"));
-                check("lostmedia slug guard", LostMediaWiki.ValidSlug("guang-gao-de-xiao-qu") && !LostMediaWiki.ValidSlug("../etc/passwd") && !LostMediaWiki.ValidSlug("list:found"));
+                check("lostmedia slug guard", LostMediaWiki.ValidSlug("guang-gao-de-xiao-qu") && LostMediaWiki.ValidSlug("deleted:rahomevision") && !LostMediaWiki.ValidSlug("../etc/passwd") && !LostMediaWiki.ValidSlug("a:b:c"));
             }
             catch (Exception ex)
             {

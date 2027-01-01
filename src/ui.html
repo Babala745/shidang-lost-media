@@ -2911,13 +2911,17 @@ function runLostMedia(){
     $("countChip").textContent="共 "+d.total+" 个条目";
     if(!d.items||!d.items.length){v.innerHTML='<div class="state">没有匹配的条目</div>';$("pager").style.display="none";return;}
     var cards=d.items.map(function(it){
+      var meta=esc(it.slug)+(it.hasChineseTitle?'':' · 拼音条目')+(it.updated?' · '+esc(it.updated.slice(0,10)):'')
+        +(it.comments?' · '+esc(it.comments)+' 评':'');
+      var ex=it.excerpt?'<div style="font-size:11px;color:var(--muted);line-height:1.55;margin:4px 0 6px">'+esc(it.excerpt.slice(0,150))+'</div>':'';
       return '<div class="lmcard"><div class="lmt">'+esc(it.title)+'</div>'
-        +'<div class="lmm">'+esc(it.slug)+(it.hasChineseTitle?'':' · 拼音条目')+(it.updated?' · '+esc(it.updated.slice(0,10)):'')+'</div>'
+        +'<div class="lmm">'+meta+'</div>'+ex
         +'<div class="lma"><button class="btn btn-quiet" data-lm-open="'+esc(it.slug)+'">条目与视频链接</button>'
         +'<a class="btn btn-quiet" href="'+esc(it.url)+'" target="_blank" rel="noopener">打开维基</a></div></div>';
     }).join("");
     v.innerHTML='<div style="padding:10px 14px 0;color:var(--muted);font-size:11px">'
-      +'数据源：失传媒体中文维基官方 sitemap + 站内资讯索引；点条目可提取正文里的 B站 / YouTube / IA 等视频链接并一键导入拾档。</div>'
+      +(d.source==="fulltext"?'数据源：失传媒体中文维基数据库全文检索（正文 / 标题 / 标签 / 作者 / 日期）':'数据源：维基官方 sitemap 标题索引（全文服务暂不可用）')
+      +'；点条目可提取正文里的 B站 / YouTube / IA 等视频链接并一键导入拾档。</div>'
       +'<div class="lmgrid">'+cards+'</div>';
     S.total=d.total;S.pageSize=24;renderPager();
   }).catch(function(e){v.innerHTML='<div class="state">维基索引读取失败：'+esc(e.message)+'</div>';});
