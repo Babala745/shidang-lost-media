@@ -26,6 +26,7 @@ if (-not $Version) { $Version = $current }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { Fail "version must look like 1.2.3 (got '$Version')" }
 
 if ($current -ne $Version) {
+  if ($NoBuild) { Fail "-NoBuild 与版本号变更不能同时使用：exe 内版本仍是 $current，而 manifest 会写 $Version，客户端会陷入更新循环" }
   Info "bumping version $current -> $Version"
   $v4 = "$($Version).0"
   $txt = $txt -replace 'AssemblyVersion\("\d+\.\d+\.\d+\.\d+"\)', "AssemblyVersion(""$v4"")"
@@ -78,14 +79,16 @@ foreach ($ln in ($Notes -split "`r?`n")) {
 if ($mn.Count -eq 0) { $mn = @("ShiDang $Version") }
 $manifestNotes = $mn -join "`n"
 
-# ---- proxy for git ----
+# ---- proxy for git & curl ----
 $proxyArgs = @()
+$curlProxy = @()
 $ie = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
 if ($ie -and $ie.ProxyEnable -eq 1 -and $ie.ProxyServer) {
   $p = "$($ie.ProxyServer)"
   if ($p -match 'https?=([^;]+)') { $p = $Matches[1] }
   if ($p -notmatch '^[a-z]+://') { $p = "http://$p" }
   $proxyArgs = @("-c", "http.proxy=$p", "-c", "https.proxy=$p")
+  $curlProxy = @("-x", $p)   # CDN 校验的 curl 与 git 走同一代理，否则代理环境下校验恒败
 }
 
 if (-not $NoPush) {
@@ -108,7 +111,7 @@ if (-not $NoPush) {
   $verified = $false
   for ($i = 1; $i -le 12; $i++) {
     $probe = Join-Path $env:TEMP ("sdverify_" + [guid]::NewGuid().ToString("N") + ".exe")
-    & curl.exe -s -L -o $probe $url
+    & curl.exe -s -L @curlProxy -o $probe $url
     if (Test-Path $probe) {
       $got = (Get-FileHash $probe -Algorithm SHA256).Hash.ToLowerInvariant()
       Remove-Item $probe -Force -ErrorAction SilentlyContinue
@@ -132,6 +135,7 @@ if (-not $NoPush) {
 
   & git add -A *>$null
   & git commit -m "release v$Version" *>$null
+  if ($LASTEXITCODE -ne 0) { Info "git commit 无改动或失败（若失败请检查后再 push）" }
 
   Info "pushing"
   & git @proxyArgs push 2>&1 | ForEach-Object { "   $_" }

@@ -344,7 +344,9 @@ namespace ShiDang
             catch { }
         }
 
-        // AES-256-CBC + HMAC-SHA256（encrypt-then-MAC）：等效 DPAPI 的“仅当前用户”保护强度，不落明文
+        // AES-256-CBC + HMAC-SHA256（encrypt-then-MAC）：DPAPI 不可用时的静态加密兜底，绝不落明文。
+        // 注意强度低于 DPAPI：主密钥与密文同机同目录，只依赖文件系统权限（Windows 继承 %LocalAppData% ACL，Linux chmod 600），
+        // 不绑定用户凭据；整机拷贝时两者会一起被带走。
         static string FileProtect(string plain)
         {
             var key = MasterKey();

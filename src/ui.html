@@ -1749,6 +1749,7 @@ function renderAiSources(){
 }
 
 /* ---------------- 视频考古 ---------------- */
+var videoSeq=0; // 竞态防护：慢响应不得覆盖新请求的渲染
 function videoPlatformLabel(p){
   var m={youtube:"YouTube",vimeo:"Vimeo",bilibili:"B站",douyin:"抖音",kuaishou:"快手",ixigua:"西瓜",tencentvideo:"腾讯视频",youku:"优酷",iqiyi:"爱奇艺",internetarchive:"Internet Archive",web:"网页"};
   return m[p]||p||"";
@@ -1769,25 +1770,31 @@ function runVideo(){
   if(S.q){ videoSearch(S.q,1); return; }
   videoLoad(1);
 }
-function videoLoad(page){
+function videoLoad(page,q){
+  var my=++videoSeq;
   var vv=$("videoView"); if(!vv)return;
   setStatus('<span class="dot"></span>视频库读取中…');
-  api("/api/video/list?"+qs({q:"",page:page||1,pageSize:20})).then(function(d){
+  api("/api/video/list?"+qs({q:q||"",page:page||1,pageSize:20})).then(function(d){
+    if(my!==videoSeq)return;
     renderVideoList(d);
   }).catch(function(e){
+    if(my!==videoSeq)return;
     setStatus('<span class="dot off"></span>视频库读取失败');
     $("notice").innerHTML="⚠ "+esc(e.message);
   });
 }
 function videoSearch(q,page){
+  var my=++videoSeq;
   var vv=$("videoView"); if(!vv)return;
   setStatus('<span class="dot"></span>搜索视频…');
   $("notice").innerHTML="";
   api("/api/video/search?"+qs({q:q,page:page||1,pageSize:20})).then(function(d){
+    if(my!==videoSeq)return;
     renderVideoSearch(d,q);
   }).catch(function(e){
-    setStatus('<span class="dot off"></span>搜索失败');
-    $("notice").innerHTML="⚠ "+esc(e.message);
+    if(my!==videoSeq)return;
+    // 在线搜索不可用时降级：用同一关键词筛选本地视频库（服务端 List 支持标题/作者/简介/链接筛选）
+    videoLoad(page,q);
   });
 }
 function renderVideoSearch(d,q){
@@ -1914,9 +1921,11 @@ function videoExport(){
     if(!r.ok) throw new Error("HTTP "+r.status);
     return r.text();
   }).then(function(t){
-    var blob=new Blob([t],{type:mime+";charset=utf-8"});
-    var a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;
+    // CSV 加 UTF-8 BOM：Excel 双击打开时按 BOM 识别编码，否则中文按 ANSI 解析会乱码
+    var blob=new Blob([fmt==="csv"?"\ufeff"+t:t],{type:mime+";charset=utf-8"});
+    var a=document.createElement("a");var objUrl=URL.createObjectURL(blob);a.href=objUrl;a.download=name;
     document.body.appendChild(a);a.click();document.body.removeChild(a);
+    setTimeout(function(){URL.revokeObjectURL(objUrl);},5000);
     toast("已导出 "+name);
   }).catch(function(e){ toast("导出失败："+e.message,true); });
 }
@@ -1924,17 +1933,34 @@ function videoImportUrls(text){
   var lines=String(text||"").split(/\r?\n/).map(function(s){return s.trim();}).filter(function(s){return s&&s.charAt(0)!=="#";});
   if(!lines.length){ toast("没有可导入的链接",true); return; }
   if(lines.length===1){ videoImportUrl(lines[0]); return; }
+  // 分批提交：避免单请求挂起数分钟无反馈；每批完成即刷新列表，单条失败不影响其余（服务端已隔离）
+  var CH=8, batches=[];
+  for(var i=0;i<lines.length;i+=CH) batches.push(lines.slice(i,i+CH));
+  var ok=0,fail=0,idx=0;
+  $("q").value="";S.q="";MODEQ[S.mode]="";
   toast("正在批量导入 "+lines.length+" 条…");
-  api("/api/video/import_many",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:lines.join("\n")})})
-    .then(function(d){
-      var ok=0,fail=0;
-      ((d&&d.results)||[]).forEach(function(r){ if(r.ok)ok++; else fail++; });
+  function next(){
+    if(idx>=batches.length){
       toast("批量导入完成：成功 "+ok+(fail?("，失败 "+fail):""));
-      if(fail){ var first=(d.results||[]).filter(function(r){return !r.ok;})[0]; if(first&&first.message)log("导入失败："+first.url+" → "+first.message,"err"); }
-      $("q").value="";S.q="";MODEQ[S.mode]="";
       videoLoad(1);
-    })
-    .catch(function(e){ toast("批量导入失败："+e.message,true); });
+      return;
+    }
+    var batch=batches[idx++];
+    api("/api/video/import_many",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:batch.join("\n")})})
+      .then(function(d){
+        ((d&&d.results)||[]).forEach(function(r){ if(r.ok)ok++; else {fail++; if(r.message)log("导入失败："+r.url+" → "+r.message,"err");} });
+        toast("批量导入 "+idx+"/"+batches.length+" 批（成功 "+ok+(fail?("，失败 "+fail):"")+"）…");
+        videoLoad(1);
+        setTimeout(next,200);
+      })
+      .catch(function(e){
+        fail+=batch.length;
+        log("批量导入批次失败："+e.message,"err");
+        toast("批量导入 "+idx+"/"+batches.length+" 批（成功 "+ok+"，失败 "+fail+"）…");
+        setTimeout(next,200);
+      });
+  }
+  next();
 }
 function openVimp(){ $("vimpScrim").classList.add("open"); $("vimpDlg").classList.add("open"); $("vimpText").focus(); }
 function closeVimp(){ $("vimpScrim").classList.remove("open"); $("vimpDlg").classList.remove("open"); }
@@ -3185,6 +3211,50 @@ var EN={
  "不可用":"Unavailable",
  "扩展":"expanded to",
  "跨语言结果":"Cross-language results",
+ "视频考古":"Video archaeology",
+ "导入链接…":"Import link…",
+ "刷新库":"Refresh library",
+ "批量导入…":"Batch import…",
+ "批量导入视频链接":"Batch import video links",
+ "每行一个链接，以 # 开头的行会被忽略。支持 YouTube / Vimeo / B站 / archive.org 等；单次最多 50 条。":"One link per line; lines starting with # are ignored. Supports YouTube / Vimeo / Bilibili / archive.org etc.; up to 50 links per batch.",
+ "开始导入":"Start import",
+ "加入库":"Add to library",
+ "已在库":"In library",
+ "返回视频库":"Back to library",
+ "可用":"Available",
+ "未知":"Unknown",
+ "私密/受限":"Private / restricted",
+ "地区限制":"Region blocked",
+ "需要登录":"Login required",
+ "年龄限制":"Age restricted",
+ "版权下架":"Removed for copyright",
+ "暂时不可用":"Temporarily unavailable",
+ "未检查":"Not checked",
+ "B站":"Bilibili",
+ "抖音":"Douyin",
+ "快手":"Kuaishou",
+ "西瓜":"Xigua Video",
+ "腾讯视频":"Tencent Video",
+ "优酷":"Youku",
+ "爱奇艺":"iQiyi",
+ "关键词":"Keyword",
+ "来源":"Source",
+ "结果":"Results",
+ "证据":"Evidence",
+ "没有搜到视频":"No videos found",
+ "视频库为空":"Video library is empty",
+ "当前公开搜索源为 Internet Archive 馆藏视频。可以换个关键词，或直接粘贴视频链接导入。":"Public search currently covers Internet Archive video items. Try another keyword, or paste a video link to import.",
+ "粘贴一个视频链接（YouTube / B站 / Vimeo 等）点「导入链接」，或在搜索框输入关键词筛选本地视频库。":"Paste a video link (YouTube / Bilibili / Vimeo etc.) and click \"Import link\", or type a keyword to filter the local video library.",
+ "输入关键词搜索 Internet Archive 视频，或粘贴 YouTube / B站 / Vimeo / archive.org 链接导入":"Type a keyword to search Internet Archive videos, or paste a YouTube / Bilibili / Vimeo / archive.org link to import",
+ "输入关键词搜索 Internet Archive 视频，或粘贴视频链接导入；搜索框为空时显示本地视频库。":"Type a keyword to search Internet Archive videos, or paste a video link to import; with an empty search box the local video library is shown.",
+ "正在检查状态…":"Checking status…",
+ "正在导入…":"Importing…",
+ "视频库读取中…":"Loading video library…",
+ "视频库读取失败":"Failed to load video library",
+ "搜索视频…":"Searching videos…",
+ "搜索失败":"Search failed",
+ "没有可导入的链接":"No links to import",
+ "已导出":"Exported",
 };
 function T(s){return isEn()?(EN[s]||s):s;}
 var ENP=[
@@ -3213,7 +3283,21 @@ var ENP=[
  [/^(.+)；跨语言召回超时，已跳过（不影响本次结果）$/, "$1; cross-language recall timed out and was skipped"],
  [/^拾档仅做检索、排序与呈现[\s\S]*$/, "ShiDang only searches, ranks and presents; it never stores or mirrors source texts. Data comes from the public Internet Archive APIs; full-text search covers its OCR text, while lending-restricted items expose metadata only."],
  [/^正在从已归档条目的元数据中反查与「(.+)」相关的站点，约 (\d+)[–-](\d+) 秒…$/, "Looking up sites related to \"$1\" in archived item metadata — usually 5–20 s…"],
- [/^可能原因：网络不可达、官方限流（429）、CDX 暂时不可用。$/, "Possible causes: network unreachable, rate limiting (429), CDX temporarily unavailable."]
+ [/^可能原因：网络不可达、官方限流（429）、CDX 暂时不可用。$/, "Possible causes: network unreachable, rate limiting (429), CDX temporarily unavailable."],
+ [/^视频库 · (\d+) 条$/, "Video library · $1"],
+ [/^视频搜索 · (\d+) 条$/, "Video search · $1"],
+ [/^正在批量导入 (\d+) 条…$/, "Batch importing $1…"],
+ [/^批量导入完成：成功 (\d+)，失败 (\d+)$/, "Batch import done: $1 ok, $2 failed"],
+ [/^批量导入完成：成功 (\d+)$/, "Batch import done: $1 ok"],
+ [/^已导入：(.+)$/, "Imported: $1"],
+ [/^导入失败：(.+)$/, "Import failed: $1"],
+ [/^详情读取失败：([\s\S]+)$/, "Failed to load details: $1"],
+ [/^检查失败：([\s\S]+)$/, "Check failed: $1"],
+ [/^导出失败：([\s\S]+)$/, "Export failed: $1"],
+ [/^状态：(.+)$/, "Status: $1"],
+ [/^已导出 (.+)$/, "Exported $1"],
+ [/^证据 · (\d+)$/, "Evidence · $1"],
+ [/^(\d+) 秒$/, "$1 s"]
 ];
 function trText(s){
   if(EN[s]!==undefined)return EN[s];

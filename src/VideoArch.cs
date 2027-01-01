@@ -352,8 +352,9 @@ namespace ShiDang
             var args = new List<string>();
             if (!string.IsNullOrWhiteSpace(q))
             {
-                where = " WHERE (Title LIKE ? OR CreatorName LIKE ? OR Description LIKE ? OR CanonicalUrl LIKE ?)";
-                var like = "%" + q.Trim() + "%";
+                // 转义 LIKE 通配符：用户输入的 % 与 _ 按字面匹配，不充当通配符
+                var like = "%" + q.Trim().Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+                where = " WHERE (Title LIKE ? ESCAPE '\\' OR CreatorName LIKE ? ESCAPE '\\' OR Description LIKE ? ESCAPE '\\' OR CanonicalUrl LIKE ? ESCAPE '\\')";
                 args.Add(like); args.Add(like); args.Add(like); args.Add(like);
             }
             var c = _db.Query("SELECT COUNT(*) FROM Videos" + where, args.ToArray());
@@ -389,6 +390,24 @@ namespace ShiDang
             return list;
         }
 
+        // 证据内容完整性哈希：对证据核心字段做 SHA-256（前 16 字节十六进制），
+        // 调用方未显式提供时自动计算——落实"每条证据可追溯到完整性（哈希）"的设计要求
+        public static string EvidenceHash(params string[] parts)
+        {
+            try
+            {
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                {
+                    var raw = Encoding.UTF8.GetBytes(string.Join("\u0001", parts));
+                    var h = sha.ComputeHash(raw);
+                    var sb = new StringBuilder(32);
+                    for (int i = 0; i < 16; i++) sb.Append(h[i].ToString("x2", CultureInfo.InvariantCulture));
+                    return sb.ToString();
+                }
+            }
+            catch { return ""; }
+        }
+
         public void AddEvidence(VideoEvidenceRec e)
         {
             if (!Ready) return;
@@ -397,6 +416,8 @@ namespace ShiDang
             e.VideoId = e.VideoId ?? ""; e.EvidenceType = e.EvidenceType ?? ""; e.SourceUrl = e.SourceUrl ?? "";
             e.SourcePlatform = e.SourcePlatform ?? ""; e.ObservedAt = e.ObservedAt ?? ""; e.ContentHash = e.ContentHash ?? "";
             e.Notes = e.Notes ?? ""; e.Reliability = e.Reliability ?? "";
+            if (string.IsNullOrEmpty(e.ContentHash))
+                e.ContentHash = EvidenceHash(e.VideoId, e.EvidenceType, e.SourceUrl, e.SourcePlatform, e.CapturedAt, e.Notes, e.Reliability);
             _db.Exec("INSERT INTO Evidence(Id,VideoId,EvidenceType,SourceUrl,SourcePlatform,CapturedAt,ObservedAt,ContentHash,Notes,Reliability) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 e.Id, e.VideoId, e.EvidenceType, e.SourceUrl, e.SourcePlatform, e.CapturedAt, e.ObservedAt, e.ContentHash, e.Notes, e.Reliability);
         }
@@ -567,83 +588,75 @@ namespace ShiDang
             catch { return ""; }
         }
 
-        static async Task<VideoMetaResult> GetJsonSafe(HttpClientHolder h, string url, int timeoutMs)
-        {
-            var res = new VideoMetaResult();
-            try
-            {
-                using (var cts = new CancellationTokenSource(timeoutMs))
-                using (var req = new HttpRequestMessage(HttpMethod.Get, url))
-                {
-                    var resp = await h.Client.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token).ConfigureAwait(false);
-                    var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    res.Method = "http";
-                    var code = (int)resp.StatusCode;
-                    res.ErrorCode = code.ToString(CultureInfo.InvariantCulture);
-                    if (resp.IsSuccessStatusCode)
-                    {
-                        res.Ok = true; res.Message = text;
-                    }
-                    else res.Message = text;
-                }
-            }
-            catch (Exception ex)
-            {
-                res.Ok = false; res.Method = "http"; res.ErrorCode = "network"; res.Message = ex.Message;
-            }
-            return res;
-        }
+        static readonly object HttpGate = new object();
+        static System.Net.Http.HttpClient _sharedHttp;
 
-        sealed class HttpClientHolder : IDisposable
+        // 长驻单例：批量导入 50 条不再每次新建 HttpClient（避免连接/TIME_WAIT 堆积）；
+        // 单次请求超时用 CancellationTokenSource 控制（最大 15s < HttpClient 全局 30s）
+        static System.Net.Http.HttpClient SharedHttp()
         {
-            public System.Net.Http.HttpClient Client;
-            public void Dispose() { try { Client.Dispose(); } catch { } }
-        }
-
-        static HttpClientHolder Make()
-        {
-            return new HttpClientHolder { Client = HttpFactory.Create(TimeSpan.FromSeconds(20), "ShiDang/1.0 (Windows; video arch)") };
+            if (_sharedHttp != null) return _sharedHttp;
+            lock (HttpGate)
+            {
+                if (_sharedHttp == null)
+                    _sharedHttp = HttpFactory.Create(TimeSpan.FromSeconds(30), "ShiDang/1.0 (Windows; video arch)");
+                return _sharedHttp;
+            }
         }
 
         static string GetUrl(string url, int timeoutMs)
         {
             using (var cts = new CancellationTokenSource(timeoutMs))
             {
-                var c = HttpFactory.Create(TimeSpan.FromSeconds(Math.Max(3, timeoutMs / 1000 + 3)), "ShiDang/1.0 (Windows; video arch)");
+                var c = SharedHttp();
                 try
                 {
-                    var req = new HttpRequestMessage(HttpMethod.Get, url);
-                    var resp = c.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token).GetAwaiter().GetResult();
-                    var body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-                    return ((int)resp.StatusCode).ToString(CultureInfo.InvariantCulture) + "|" + body;
+                    using (var req = new HttpRequestMessage(HttpMethod.Get, url))
+                    {
+                        var resp = c.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token).GetAwaiter().GetResult();
+                        var body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                        return ((int)resp.StatusCode).ToString(CultureInfo.InvariantCulture) + "|" + body;
+                    }
                 }
                 catch (Exception ex)
                 {
                     return "ERR|" + ex.Message;
                 }
-                finally { c.Dispose(); }
             }
         }
 
-        // 查 Wayback 是否有该页面快照，返回可打开的快照 URL（无则空）
-        public static string WaybackSnapshot(string url)
+        // 查 Wayback 是否有该页面快照。返回快照 URL（无则空）；查询失败时 error 非空——
+        // "查询失败"与"确实没有快照"必须区分（上游实测会返回 200 + error: upstream_error/timeout）
+        public static string WaybackSnapshotEx(string url, out string error)
         {
+            error = "";
             if (string.IsNullOrEmpty(url)) return "";
             var r = GetUrl("https://archive.org/wayback/available?url=" + Uri.EscapeDataString(url), 12000);
-            if (r.StartsWith("ERR|")) { Log.Warn("Wayback 可用性查询失败：" + r.Substring(4)); return ""; }
+            if (r.StartsWith("ERR|")) { error = "network: " + r.Substring(4); Log.Warn("Wayback 可用性查询失败：" + r.Substring(4)); return ""; }
             var sep = r.IndexOf('|');
-            if (sep <= 0 || r.Substring(0, sep) != "200") return "";
-            var body = r.Substring(sep + 1);
-            var root = Json.Obj(body);
-            if (root == null) return "";
+            if (sep <= 0) { error = "bad_response"; return ""; }
+            var code = r.Substring(0, sep);
+            if (code != "200") { error = "http " + code; return ""; }
+            var root = Json.Obj(r.Substring(sep + 1));
+            if (root == null) { error = "parse"; return ""; }
             var err = Json.D(root, "error");
             if (err != null)
-                Log.Warn("Wayback 可用性接口报错：" + Json.S(err, "code") + " " + Json.S(err, "message"));
+            {
+                error = "api: " + Json.S(err, "code") + " " + Json.S(err, "message");
+                Log.Warn("Wayback 可用性接口报错：" + error);
+                return "";
+            }
             var snaps = Json.D(root, "archived_snapshots");
             var closest = Json.D(snaps, "closest");
             if (closest == null) return "";
             if (Json.S(closest, "available").ToLowerInvariant() != "true") return "";
             return Json.S(closest, "url");
+        }
+
+        public static string WaybackSnapshot(string url)
+        {
+            string ignored;
+            return WaybackSnapshotEx(url, out ignored);
         }
 
         // 同步版（供 Handler 直接调用，稳定可控）
@@ -669,7 +682,8 @@ namespace ShiDang
                             res.CreatorName = Json.S(d, "author_name");
                             res.ThumbnailUrl = Json.S(d, "thumbnail_url");
                         }
-                        else if (code == "401") { res.Status = "Private"; res.ErrorCode = "401"; }
+                        // YouTube oEmbed 对"私密/已删除/嵌入禁用"都可能返回 401，无法区分，保守记 Unknown（不猜状态）
+                        else if (code == "401") { res.Status = "Unknown"; res.ErrorCode = "401"; }
                         else if (code == "404") { res.Status = "Deleted"; res.ErrorCode = "404"; }
                         else { res.Status = "Unknown"; res.ErrorCode = code; }
                         return res;
@@ -751,7 +765,8 @@ namespace ShiDang
                         var md = Json.D(root, "metadata");
                         if (md == null)
                         {
-                            // metadata 为 null：条目不存在或已下架
+                            // HTTP 200 + 无 metadata 字段：IA 对不存在/已移除条目返回空对象，是明确的接口信号；
+                            // 解析失败与非 200 已在上面走 Unknown，不会把网络问题误判为删除
                             res.Status = "Deleted"; res.ErrorCode = "no_metadata";
                             return res;
                         }
@@ -842,12 +857,25 @@ namespace ShiDang
             });
         }
 
-        // 把 Wayback 快照登记为历史证据（已存在则不重复）
+        // 把 Wayback 快照登记为历史证据；查询失败也记一条轻量证据，
+        // 避免"没查成"与"确实没有快照"在证据链里混同（同类型同来源去重，成功后仍会补记快照证据）
         void AddWaybackEvidence(VideoStore store, string videoId, string canonicalUrl, string platform)
         {
             try
             {
-                var snap = VideoMeta.WaybackSnapshot(canonicalUrl);
+                var probe = "https://archive.org/wayback/available?url=" + Uri.EscapeDataString(canonicalUrl);
+                string qerr;
+                var snap = VideoMeta.WaybackSnapshotEx(canonicalUrl, out qerr);
+                if (!string.IsNullOrEmpty(qerr))
+                {
+                    if (!store.HasEvidence(videoId, "wayback_query_failed", probe))
+                        store.AddEvidence(new VideoEvidenceRec
+                        {
+                            VideoId = videoId, EvidenceType = "wayback_query_failed", SourceUrl = probe, SourcePlatform = "wayback",
+                            CapturedAt = "", Notes = "可用性查询失败（不代表没有快照）：" + qerr, Reliability = "public_archive"
+                        });
+                    return;
+                }
                 if (string.IsNullOrEmpty(snap)) return;
                 if (store.HasEvidence(videoId, "web_snapshot", snap)) return;
                 store.AddEvidence(new VideoEvidenceRec
@@ -946,7 +974,9 @@ namespace ShiDang
         {
             return new
             {
-                id = a.Id, videoId = a.VideoId, assetType = a.AssetType, filePath = a.FilePath,
+                id = a.Id, videoId = a.VideoId, assetType = a.AssetType,
+                // 只暴露文件名，不泄露本机目录结构（详情/导出可能被分享）
+                filePath = string.IsNullOrEmpty(a.FilePath) ? "" : Path.GetFileName(a.FilePath),
                 originalUrl = a.OriginalUrl, mimeType = a.MimeType, fileSize = a.FileSize, sha256 = a.SHA256,
                 sourceType = a.SourceType, licenseInfo = a.LicenseInfo, acquisitionMethod = a.AcquisitionMethod,
                 acquiredAt = a.AcquiredAt, permissionStatus = a.PermissionStatus
@@ -1063,16 +1093,17 @@ namespace ShiDang
             if (urls.Count == 0) { SendJson(ctx, new { ok = false, message = "没有可导入的链接" }, 400); return; }
             if (urls.Count > 50) urls = urls.GetRange(0, 50);
 
-            var results = await Task.Run(() =>
+            var results = await Task.Run(async () =>
             {
                 var list = new List<object>();
-                foreach (var u in urls)
+                for (int i = 0; i < urls.Count; i++)
                 {
+                    var u = urls[i];
                     ImportOutcome o;
                     try { o = ImportOneUrl(store, u); }
                     catch (Exception ex) { o = new ImportOutcome { Url = u, Message = ex.Message }; }
                     list.Add(new { url = u, ok = o.Ok, id = o.Id, title = o.Title, platform = o.Platform, status = o.Status, message = o.Message });
-                    Thread.Sleep(200); // 避免连续请求过快
+                    if (i < urls.Count - 1) await Task.Delay(200).ConfigureAwait(false); // 避免连续请求过快（异步等待，不占线程）
                 }
                 return list;
             }).ConfigureAwait(false);
@@ -1107,6 +1138,14 @@ namespace ShiDang
             s = s.Replace("\r", " ").Replace("\n", " ");
             if (s.IndexOf(',') >= 0 || s.IndexOf('"') >= 0 || s.IndexOf(';') >= 0)
                 return "\"" + s.Replace("\"", "\"\"") + "\"";
+            return s;
+        }
+
+        // Markdown 单行安全：压平换行（防破坏列表/段落结构），行首 # 转义（防标题注入）
+        static string MdLine(string s)
+        {
+            s = (s ?? "").Replace("\r", " ").Replace("\n", " ");
+            if (s.StartsWith("#")) s = "\\" + s;
             return s;
         }
 
@@ -1160,12 +1199,12 @@ namespace ShiDang
                 {
                     n++;
                     sb.AppendLine();
-                    sb.AppendLine("## " + n + ". " + (string.IsNullOrEmpty(v.Title) ? v.PlatformVideoId : v.Title));
+                    sb.AppendLine("## " + n + ". " + MdLine(string.IsNullOrEmpty(v.Title) ? v.PlatformVideoId : v.Title));
                     sb.AppendLine();
-                    sb.AppendLine("- 平台：" + (v.Platform ?? ""));
-                    sb.AppendLine("- 链接：" + (v.CanonicalUrl ?? ""));
-                    if (!string.IsNullOrEmpty(v.CreatorName)) sb.AppendLine("- 作者：" + v.CreatorName);
-                    if (!string.IsNullOrEmpty(v.PublishedAt)) sb.AppendLine("- 发布时间：" + v.PublishedAt);
+                    sb.AppendLine("- 平台：" + MdLine(v.Platform));
+                    sb.AppendLine("- 链接：" + MdLine(v.CanonicalUrl));
+                    if (!string.IsNullOrEmpty(v.CreatorName)) sb.AppendLine("- 作者：" + MdLine(v.CreatorName));
+                    if (!string.IsNullOrEmpty(v.PublishedAt)) sb.AppendLine("- 发布时间：" + MdLine(v.PublishedAt));
                     if (v.DurationSeconds > 0) sb.AppendLine("- 时长：" + v.DurationSeconds + " 秒");
                     sb.AppendLine("- 当前状态：" + (string.IsNullOrEmpty(v.Status) ? "未检查" : v.Status) + (string.IsNullOrEmpty(v.LastCheckedAt) ? "" : ("（" + v.LastCheckedAt + "）")));
                     var evs = store.EvidenceList(v.Id);
@@ -1174,7 +1213,9 @@ namespace ShiDang
                         sb.AppendLine();
                         sb.AppendLine("### 证据（" + evs.Count + "）");
                         foreach (var e in evs)
-                            sb.AppendLine("- [" + (e.Reliability ?? "") + "] " + (e.CapturedAt ?? "") + " · " + (e.EvidenceType ?? "") + " · " + (e.Notes ?? "") + (string.IsNullOrEmpty(e.SourceUrl) ? "" : (" <" + e.SourceUrl + ">")));
+                            sb.AppendLine("- [" + MdLine(e.Reliability) + "] " + MdLine(e.CapturedAt) + " · " + MdLine(e.EvidenceType) + " · " + MdLine(e.Notes)
+                                + (string.IsNullOrEmpty(e.ContentHash) ? "" : (" · hash=" + e.ContentHash))
+                                + (string.IsNullOrEmpty(e.SourceUrl) ? "" : (" <" + MdLine(e.SourceUrl) + ">")));
                     }
                     var assets = store.Assets(v.Id);
                     if (assets.Count > 0)
@@ -1230,6 +1271,7 @@ namespace ShiDang
                 check("csv plain", CsvCell("abc") == "abc");
                 check("csv comma", CsvCell("a,b") == "\"a,b\"");
                 check("csv quote", CsvCell("a\"b") == "\"a\"\"b\"");
+                check("csv semicolon", CsvCell("a;b") == "\"a;b\"");
                 check("csv newline flattened", CsvCell("a\nb") == "a b");
 
                 var store = new VideoStore(dir);
@@ -1245,9 +1287,17 @@ namespace ShiDang
                     int total;
                     var all = store.List("", 1, 50, out total);
                     check("store list total 1", total == 1 && all.Count == 1);
+                    // LIKE 通配符按字面匹配：q="%"（单字符）转义后只命中标题含字面 % 的行；
+                    // 若未转义，"%" 是通配符会命中全部 2 条
+                    var pct = store.Upsert(new VideoRec { Platform = "web", PlatformVideoId = "pct100", CanonicalUrl = "https://example.com/100%", Title = "100% sure" });
+                    int pctTotal;
+                    var pctHit = store.List("%", 1, 50, out pctTotal);
+                    check("like escape percent", pctTotal == 1 && pctHit.Count == 1 && pctHit[0].Id == pct.Id);
                     store.AddEvidence(new VideoEvidenceRec { VideoId = rec.Id, EvidenceType = "page_url", SourceUrl = rec.CanonicalUrl, CapturedAt = "", Notes = "selftest", Reliability = "user_input" });
                     var evs = store.EvidenceList(rec.Id);
                     check("evidence roundtrip", evs.Count == 1 && evs[0].EvidenceType == "page_url" && evs[0].Notes == "selftest");
+                    // 证据哈希自动计算（SHA-256 前 16 字节 = 32 个十六进制字符）
+                    check("evidence content hash", evs.Count == 1 && evs[0].ContentHash.Length == 32);
                     check("has evidence", store.HasEvidence(rec.Id, "page_url", rec.CanonicalUrl));
                     store.AddAsset(new VideoAssetRec { VideoId = rec.Id, AssetType = "Thumbnail", OriginalUrl = "https://example.com/t.jpg", PermissionStatus = "Unknown" });
                     check("asset roundtrip", store.Assets(rec.Id).Count == 1);
@@ -1262,7 +1312,9 @@ namespace ShiDang
                 lines.Add("ERROR " + ex.GetType().Name + ": " + ex.Message);
                 fails++;
             }
-            var summary = fails == 0 ? ("SELFTEST OK (" + (lines.Count - 1) + " checks)") : ("SELFTEST FAILED (" + fails + " failures / " + (lines.Count - 1) + " checks)");
+            // 断言数按 PASS/FAIL 行计，不依赖与 summary 的相对位置
+            var checks = lines.Count(l => l.StartsWith("PASS ", StringComparison.Ordinal) || l.StartsWith("FAIL ", StringComparison.Ordinal));
+            var summary = fails == 0 ? ("SELFTEST OK (" + checks + " checks)") : ("SELFTEST FAILED (" + fails + " failures / " + checks + " checks)");
             lines.Add(summary);
             var summaryFile = Path.Combine(dir, "selftest.txt");
             try { File.WriteAllText(summaryFile, string.Join(Environment.NewLine, lines), Encoding.UTF8); } catch { }
