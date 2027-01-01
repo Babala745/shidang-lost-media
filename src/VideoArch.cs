@@ -1777,8 +1777,11 @@ namespace ShiDang
                 try
                 {
                     var cc = SearchCctv(q, page, size, store);
-                    total += cc.Total;
-                    if (!string.IsNullOrEmpty(cc.Error) && string.IsNullOrEmpty(notice)) notice = cc.Error;
+                    total += Math.Min(cc.Total, CctvMaxPage * 20);
+                    if (cc.Capped)
+                        notice = "央视网接口最多返回前 " + CctvMaxPage + " 页（600 条），第 " + page
+                            + " 页无更多结果；请用更具体的关键词、时段或栏目切分检索。";
+                    else if (!string.IsNullOrEmpty(cc.Error) && string.IsNullOrEmpty(notice)) notice = cc.Error;
                     items.AddRange(cc.Items);
                 }
                 catch (Exception ex)
@@ -1790,16 +1793,20 @@ namespace ShiDang
             SendJson(ctx, new { ok = true, total = total, page = page, pageSize = size, items = items, notice = notice });
         }
 
-        sealed class CctvResult { public int Total; public List<object> Items = new List<object>(); public string Error; }
+        sealed class CctvResult { public int Total; public List<object> Items = new List<object>(); public string Error; public bool Capped; }
+
+        // 央视网 ifsearch 实测硬上限：page 1..30 有效，page>=31 静默重复第 1 页（每页 20 条 = 600 条）
+        internal const int CctvMaxPage = 30;
 
         // 检索央视网节目库（search.cctv.com ifsearch，官方公开接口）：
         // 条目含 VIDE 详情页链接/标题/频道/封面/时长/发布时间；导入后走 cctv 分支做状态检查
         CctvResult SearchCctv(string q, int page, int size, VideoStore store)
         {
             var res = new CctvResult();
+            if (page > CctvMaxPage) { res.Capped = true; res.Total = CctvMaxPage * 20; return res; }
             var url = "https://search.cctv.com/ifsearch.php?page=" + page.ToString(CultureInfo.InvariantCulture)
                 + "&qtext=" + Uri.EscapeDataString(q)
-                + "&type=video&sort=relevance&pagesize=" + size.ToString(CultureInfo.InvariantCulture);
+                + "&type=video&sort=relevance&pageSize=" + size.ToString(CultureInfo.InvariantCulture);
             var r = VideoMeta.HttpGet(url, 12000);
             if (r.StartsWith("ERR|")) { res.Error = "央视网检索失败（网络）"; return res; }
             var sep = r.IndexOf('|');
@@ -2360,6 +2367,7 @@ namespace ShiDang
                 check("bv2av invalid rejected", VideoMeta.Bv2Av("BV0000000000") == -1 && VideoMeta.Bv2Av("av123") == -1);
                 check("parse cctv vide", VideoLinks.TryParse("https://tv.cctv.com/2022/09/23/VIDEz8EmdDvdClRNjbo5Eb7O220923.shtml", out p, out v, out c) && p == "cctv" && v == "VIDEz8EmdDvdClRNjbo5Eb7O220923");
                 check("parse cctv v-subdomain", VideoLinks.TryParse("https://v.cctv.com/2023/01/01/VIDEabcd1234EFGH5678.shtml", out p, out v, out c) && p == "cctv" && v == "VIDEabcd1234EFGH5678");
+                check("cctv page cap", CctvMaxPage == 30);
                 check("cctv catalog dimensions", CctvCatalog.Channels.Length == 17 && CctvCatalog.Categories.Length == 16);
                 int colFound;
                 var cols = CctvCatalog.Parse("{\"response\":{\"numFound\":350,\"docs\":[{\"column_name\":\"新闻联播\",\"channel_name\":\"CCTV-1 综合\",\"lastVIDE\":{\"videoUrl\":\"https://tv.cctv.com/2026/12/31/VIDE1.shtml\"}}]}}", out colFound);

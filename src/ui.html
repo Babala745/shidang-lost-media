@@ -1730,7 +1730,7 @@ document.addEventListener("click",function(e){
   S.page=1;run("normal");
 });
 function renderPager(){
-  var pages=Math.min(Math.ceil(S.total/S.pageSize),100);
+  var pages=Math.ceil(S.total/S.pageSize);
   if(pages<=1){$("pager").style.display="none";return;}
   var cur=S.page,out=[];
   function b(p,t,dis){return '<button data-page="'+p+'" '+(dis?"disabled ":"")+(p===cur?'aria-current="true"':'')+'>'+t+'</button>';}
@@ -1742,9 +1742,17 @@ function renderPager(){
   var prev=0;
   list.forEach(function(p){if(p-prev>1)out.push('<span class="gap">…</span>');out.push(b(p,String(p),false));prev=p;});
   out.push(b(cur+1,"›",cur>=pages));
-  var realPages=Math.ceil(S.total/S.pageSize);
-  if(realPages>100)out.push('<span class="gap">'+(isEn()?"(first 100 of "+realPages+" pages)":"仅前 100 页（共 "+realPages+" 页）")+'</span>');
+  if(pages>15)out.push('<span class="gap">跳至 <input id="pgJump" type="number" min="1" max="'+pages+'" value="'+cur+'" style="width:58px;height:22px;border:1px solid var(--line2);background:var(--panel);padding:0 4px;font:11px var(--mono)"> / '+pages+'</span>');
   $("pager").innerHTML=out.join("");$("pager").style.display="";
+  var j=$("pgJump");
+  if(j)j.addEventListener("keydown",function(e){
+    if(e.key!=="Enter")return;
+    e.preventDefault();
+    var p=Math.max(1,Math.min(pages,parseInt(j.value,10)||1));
+    if(p===S.page)return;
+    S.page=p;$("tablewrap").scrollTop=0;
+    run(S.last==="ai"?"ai":"normal",true);
+  });
 }
 $("pager").addEventListener("click",function(e){
   var b=e.target.closest("button[data-page]");if(!b||b.disabled)return;
