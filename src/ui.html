@@ -60,6 +60,49 @@ a:hover{text-decoration:underline}
 .tabs svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px;margin-right:3px}
 .ver{font:11px/1 var(--mono);color:var(--faint);padding:0 4px}
 
+/* ---------- 分类工作台（数据驱动，可扩展） ---------- */
+#modeTabs{align-items:center;gap:4px;margin-left:4px}
+#modeTabs .cat-btn{
+  height:28px;padding:0 11px;border:1px solid var(--border2);border-radius:5px;
+  background:var(--paper3);color:var(--ink2);font-size:12px;border-top:0;border-bottom:0;
+  display:flex;align-items:center;gap:5px;white-space:nowrap;
+}
+#modeTabs .cat-btn:hover{background:var(--paper2);color:var(--ink)}
+#modeTabs .cat-btn[aria-selected="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--ink);font-weight:700}
+#modeTabs .cat-btn .cico{font-size:13px}
+#modeTabs .cat-add{opacity:.5;cursor:default}
+.subbar{
+  flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;height:30px;
+  background:var(--panel2);border-bottom:1px solid var(--line);font-size:11.5px;color:var(--muted);
+}
+.subbar .crumb{color:var(--ink);font-weight:600}
+.subtabs{display:flex;gap:2px;margin-left:6px}
+.subtabs button{border:0;background:none;color:var(--muted);padding:3px 10px;font:11.5px var(--sans);cursor:pointer;border-radius:4px}
+.subtabs button:hover{color:var(--ink)}
+.subtabs button.on{background:var(--panel);color:var(--ink);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
+.subbar .catspacer{margin-left:auto;font-size:10.5px;color:var(--faint)}
+.homegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px;padding:18px 20px;max-width:1200px}
+.homecard{border:1px solid var(--border2);border-radius:8px;padding:16px 18px;background:var(--panel2);cursor:pointer;transition:border-color .15s,transform .15s}
+.homecard:hover{border-color:var(--accent);transform:translateY(-1px)}
+.homecard .hci{font-size:20px}
+.homecard .hct{font-size:14px;font-weight:700;color:var(--ink);margin:6px 0}
+.homecard .hcd{font-size:11.5px;line-height:1.7;color:var(--ink2);min-height:38px}
+.homecard .hcf{font-size:10.5px;color:var(--muted);margin-top:10px;border-top:1px solid var(--line3);padding-top:8px}
+.homecard.add{border-style:dashed;background:none;display:grid;place-items:center;text-align:center;color:var(--faint);cursor:default;min-height:140px}
+.colgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(224px,1fr));gap:10px;padding:12px 14px}
+.colcard{border:1px solid var(--border2);border-radius:6px;overflow:hidden;background:var(--panel2)}
+.colcard img{width:100%;height:116px;object-fit:cover;display:block;background:var(--panel3)}
+.colcard .ccb{padding:8px 10px}
+.colcard .cct{font-size:12.5px;font-weight:700;color:var(--ink);line-height:1.4}
+.colcard .ccm{font-size:10.5px;color:var(--muted);margin-top:3px}
+.colcard .ccd{font-size:10.5px;color:var(--ink2);line-height:1.5;margin-top:5px;max-height:44px;overflow:hidden}
+.colcard .ccact{display:flex;gap:5px;margin-top:7px;flex-wrap:wrap}
+.lmgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(236px,1fr));gap:9px;padding:12px 14px}
+.lmcard{border:1px solid var(--border2);border-radius:6px;padding:10px 12px;background:var(--panel2)}
+.lmcard .lmt{font-size:12.5px;font-weight:700;color:var(--ink);line-height:1.4}
+.lmcard .lmm{font-size:10.5px;color:var(--faint);font-family:var(--mono);margin-top:3px;word-break:break-all}
+.lmcard .lma{display:flex;gap:5px;margin-top:8px}
+
 /* ---------- toolbar ---------- */
 .toolbar{
   flex:none;background:var(--panel);border-bottom:1px solid var(--line);
@@ -498,11 +541,7 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
 <header class="titlebar">
   <span class="logo"></span>
   <div class="brand"><b>拾档</b><span>失传媒体考古工作台</span></div>
-  <nav class="tabs" id="modeTabs" role="tablist">
-    <button role="tab" data-mode="wayback" aria-selected="true"><svg viewBox="0 0 24 24"><path d="M3 4v5h5"/><path d="M3.5 13a9 9 0 1 0 2.6-7.6L3 8"/><path d="M12 8v5l3.5 2"/></svg>网页回溯</button>
-    <button role="tab" data-mode="archive" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5"/></svg>档案检索</button>
-    <button role="tab" data-mode="video" aria-selected="false"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="14" height="14" rx="2"/><path d="M17 10l4-3v10l-4-3"/></svg>视频考古</button>
-  </nav>
+  <nav class="tabs" id="modeTabs" role="tablist" aria-label="分类工作台"></nav>
   <div class="title-right">
     <button class="btn btn-quiet" id="caseBtn" style="height:26px">线索板 <span id="caseCount" style="font:10.5px var(--mono);color:var(--faint)">0</span></button>
     <button class="btn btn-quiet" id="watchBtn" style="height:26px">哨兵 <span id="watchCount" style="font:10.5px var(--mono);color:var(--faint)">0</span></button>
@@ -517,6 +556,14 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
     </button>
   </div>
 </header>
+
+<div class="subbar" id="subBar" style="display:none">
+  <button class="btn btn-quiet" id="catHome" style="height:22px;padding:0 8px;font-size:11px" title="回到分类工作台">◫ 工作台</button>
+  <span class="sep" style="height:14px"></span>
+  <span class="crumb" id="catCrumb"></span>
+  <nav class="subtabs" id="subTabs"></nav>
+  <span class="catspacer" id="catHint"></span>
+</div>
 
 <div class="toolbar">
   <div class="tb-row">
@@ -673,6 +720,26 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
     </select>
     <button class="btn btn-quiet" id="videoExportGo" title="导出当前视频库">导出</button>
     <span class="lbl" id="videoHint" style="color:var(--faint)">粘贴链接点「导入链接」入库；输入关键词则搜 Internet Archive 视频；清空后点「刷新库」看本地库</span>
+  </div>
+
+  <div class="tb-row tb-filters" id="cctvBar" style="display:none">
+    <span class="lbl">CCTV 栏目库</span>
+    <span class="lbl">频道</span><select class="mini" id="ccChannel"><option value="">全部频道</option></select>
+    <span class="lbl">分类</span><select class="mini" id="ccCategory"><option value="">全部分类</option></select>
+    <span class="lbl">首字母</span><select class="mini" id="ccLetter"><option value="">全部</option></select>
+    <button class="btn btn-quiet" id="ccReset">重置</button>
+    <span class="sep"></span>
+    <span class="lbl" style="color:var(--faint)">输入栏目名可搜；「导入最新一期」直接进视频证据链，「搜历史」查该栏目全部节目</span>
+  </div>
+
+  <div class="tb-row tb-filters" id="cctvSearchBar" style="display:none">
+    <span class="lbl">CCTV 节目搜索</span>
+    <span class="lbl" style="color:var(--faint)">搜央视网官方节目库（ifsearch）；导入后在视频考古类里做可用性检查、存证与媒体下载</span>
+  </div>
+
+  <div class="tb-row tb-filters" id="lmBar" style="display:none">
+    <span class="lbl">失传媒体中文维基</span>
+    <span class="lbl" style="color:var(--faint)" id="lmHint">按中文条目名或拼音检索；点条目查看正文视频链接，可一键导入拾档视频库</span>
   </div>
 
   <div class="adv open" id="adv">
@@ -926,11 +993,29 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
   <div class="body" id="ntList" style="max-height:min(64vh,560px);overflow:auto"></div>
 </div>
 
+<div class="scrim" id="lmScrim"></div>
+<div class="dialog" id="lmDlg" style="width:min(700px,94vw)">
+  <header><b id="lmDlgTitle">维基条目</b><button class="iconbtn" id="lmClose" title="关闭">✕</button></header>
+  <div class="body" id="lmDlgBody" style="max-height:min(70vh,620px);overflow:auto"></div>
+</div>
+
 <script>
 (function(){
 "use strict";
 
-var S={q:"",mode:"wayback",channel:"smart",sort:"",page:1,pageSize:20,
+/* 分类工作台：加一类只需在 CATEGORIES 追加一项并登记 MODE_CAT */
+var CATEGORIES=[
+  {id:"ia",name:"互联网档案馆类",icon:"📚",desc:"Internet Archive 馆藏检索与 Wayback 历史快照，覆盖旧书刊、画报、音视频与消失的网站。",
+   modes:[{id:"archive",name:"档案检索"},{id:"wayback",name:"网页回溯"}],def:"archive"},
+  {id:"video",name:"视频考古类",icon:"🎬",desc:"视频链接入库、可用性检查、证据链与媒体下载；BiliPlus 失效元数据恢复、 IA / CCTV 节目搜索。",
+   modes:[{id:"video",name:"视频库 / 搜索"}],def:"video"},
+  {id:"cctv",name:"CCTV 节目库",icon:"📺",desc:"仿央视官网「栏目大全」的频道 / 分类 / 首字母三维浏览，加栏目名搜索、最新一期一键导入与历史节目回溯。",
+   modes:[{id:"cctv",name:"栏目大全"},{id:"cctvsearch",name:"节目搜索"}],def:"cctv"},
+  {id:"lostmedia",name:"失传媒体维基",icon:"🕵",desc:"联动失传媒体中文维基：条目索引、中文标题检索、正文视频链接一键导入拾档证据链。",
+   modes:[{id:"lostmedia",name:"条目索引"}],def:"lostmedia"}
+];
+var MODE_CAT={archive:"ia",wayback:"ia",video:"video",cctv:"cctv",cctvsearch:"cctv",lostmedia:"lostmedia"};
+var S={q:"",mode:"home",channel:"smart",sort:"",page:1,pageSize:20,
   filters:{mediatype:"",language:"",yearFrom:"",yearTo:"",collection:"",title:"",creator:"",subject:"",exclude:"",free:false},
   total:0,items:[],facets:[],loading:false,aiOk:false,last:"normal",
   wb:{snaps:[],sel:[],nearest:null},shownFacets:{},data:null,openGroups:{},siteSort:"recommend",siteScope:"all"};
@@ -1691,6 +1776,9 @@ function run(mode,keepPage){
   S.q=($("q").value||"").trim();MODEQ[S.mode]=S.q;
   if(!keepPage)S.page=1;
   if(S.mode==="video"){runVideo();return;}
+  if(S.mode==="cctv"){runCctvColumns();return;}
+  if(S.mode==="cctvsearch"){runCctvSearch();return;}
+  if(S.mode==="lostmedia"){runLostMedia();return;}
   var mm=S.q.match(/^(?:https?:\/\/)?(?:web\.)?archive\.org\/details\/([^\/?#\s]+)/i);
   if(mm&&S.mode!=="wayback"){S.q=decodeURIComponent(mm[1]);$("q").value=S.q;MODEQ[S.mode]=S.q;loadDetail({id:S.q,title:S.q});return;}
   if(S.mode==="wayback"){runWb();return;}
@@ -2552,8 +2640,22 @@ $("wbExport").onclick=function(){
 };
 
 /* ---------------- mode ---------------- */
-/* ---------------- 工作台导航卡：每个模块的空态即自我介绍 + 可点击示例 ---------------- */
-function homeCards(m){
+/* ---------------- 分类工作台首页：数据驱动的卡片墙 ---------------- */
+function homeCards(){
+  return '<div style="padding:0 20px 4px;color:var(--muted);font-size:11.5px">按类别进入工作区；每类下再用对应功能。顶部可随时切换，后续新增分类只需在 CATEGORIES 追加一项。</div>'
+    +'<div class="homegrid">'
+    +CATEGORIES.map(function(c){
+      return '<div class="homecard" data-cat="'+esc(c.id)+'">'
+        +'<div class="hci">'+c.icon+'</div><div class="hct">'+esc(c.name)+'</div>'
+        +'<div class="hcd">'+esc(c.desc)+'</div>'
+        +'<div class="hcf">'+c.modes.map(function(m){return esc(m.name);}).join(' · ')+' &nbsp;→</div></div>';
+    }).join("")
+    +'<div class="homecard add"><div><div style="font-size:20px">＋</div>'
+    +'<div style="margin-top:6px;font-size:12.5px">待扩展分类</div>'
+    +'<div style="font-size:10.5px;margin-top:4px">CATEGORIES 追加一项即可接入</div></div></div></div>';
+}
+/* 每个功能模式的空态即自我介绍 + 可点击示例 */
+function modeIntro(m){
   var cap=function(t){return '<div style="font-size:12.5px;font-weight:bold;margin-bottom:5px">'+t+'</div>';};
   var desc=function(t){return '<div style="color:var(--ink2);font-size:11.5px;line-height:1.7;margin-bottom:9px">'+t+'</div>';};
   var chips=function(arr){return '<div>'+arr.map(function(c){return '<button class="btn btn-quiet" data-hdemo="'+esc(c[1])+'" style="margin:2px 6px 2px 0">'+esc(c[0])+'</button>';}).join("")+'</div>';};
@@ -2584,41 +2686,249 @@ function homeCards(m){
     +feats([T("链接导入"),T("状态检查"),T("证据登记"),T("存档页面"),T("批量导入"),T("导出报告")])
     +'</div></div>';
 }
+function renderCats(curCat){
+  $("modeTabs").innerHTML=CATEGORIES.map(function(c){
+    return '<button role="tab" class="cat-btn" data-cat="'+esc(c.id)+'" aria-selected="'+(c.id===curCat?"true":"false")+'">'
+      +'<span class="cico">'+c.icon+'</span><span>'+esc(c.name)+'</span></button>';
+  }).join("")+'<button class="cat-btn cat-add" disabled title="分类由 CATEGORIES 数据驱动，可继续扩展">＋</button>';
+}
+function renderSubTabs(cat,curMode){
+  var c=CATEGORIES.filter(function(x){return x.id===cat;})[0];
+  if(!c){$("subBar").style.display="none";return;}
+  $("subBar").style.display="flex";
+  $("catCrumb").textContent=c.icon+" "+c.name;
+  $("subTabs").innerHTML=c.modes.length>1?c.modes.map(function(m){
+    return '<button data-mode="'+esc(m.id)+'" class="'+(m.id===curMode?"on":"")+'">'+esc(m.name)+'</button>';
+  }).join(""):"";
+  $("catHint").textContent=c.modes.length>1?"点上方子功能切换":"";
+}
+function setCategory(cat){
+  var c=CATEGORIES.filter(function(x){return x.id===cat;})[0];
+  if(!c)return;
+  setMode(c.def);
+}
 function setMode(m){
   if(S.mode&&$("q"))MODEQ[S.mode]=$("q").value;
+  if(m==="home"){
+    S.mode="home";
+    renderCats("");
+    $("subBar").style.display="none";
+    document.querySelector(".toolbar").style.display="none";
+    $("side").classList.add("hidden");$("side").innerHTML="";
+    hideDetail();
+    $("notice").innerHTML="";$("aiPane").innerHTML="";$("countChip").textContent="";
+    $("tablewrap").innerHTML='<div class="state" id="state" style="text-align:left;padding:0">'+homeCards()+'</div>'
+      +'<table class="grid" id="grid" style="display:none"><thead id="thead"></thead><tbody id="tbody"></tbody></table>'
+      +'<div id="wbView" style="display:none"></div><div id="videoView" style="display:none"></div>'
+      +'<div id="cctvView" style="display:none"></div><div id="lmView" style="display:none"></div>';
+    $("pager").style.display="none";
+    setStatus('<span class="dot"></span>分类工作台');
+    S.loading=false;S.page=1;
+    return;
+  }
   S.mode=m;
   S.q=MODEQ[m]||"";
   if($("q"))$("q").value=S.q;
-  Array.prototype.forEach.call($("modeTabs").children,function(b){b.setAttribute("aria-selected",b.dataset.mode===m?"true":"false");});
+  document.querySelector(".toolbar").style.display="";
+  renderCats(MODE_CAT[m]||"");
+  renderSubTabs(MODE_CAT[m]||"",m);
   $("archiveBar").style.display=m==="archive"?"":"none";
   $("waybackBar").style.display=m==="wayback"?"":"none";
   $("waybackMore").style.display=m==="wayback"?"":"none";
   if($("videoBar"))$("videoBar").style.display=m==="video"?"":"none";
+  if($("cctvBar"))$("cctvBar").style.display=m==="cctv"?"":"none";
+  if($("cctvSearchBar"))$("cctvSearchBar").style.display=m==="cctvsearch"?"":"none";
+  if($("lmBar"))$("lmBar").style.display=m==="lostmedia"?"":"none";
   $("wbMore").textContent="收起筛选 ▴";
   $("btnAi").style.display=m==="archive"?"":"none";
   $("btnFilters").style.display=m==="archive"?"":"none";
   if(m==="archive")$("adv").classList.add("open"); else $("adv").classList.remove("open");
-  $("btnSearch").textContent=m==="wayback"?"查询":(m==="video"?"找视频":"检索");
+  $("btnSearch").textContent=m==="wayback"?"查询":(m==="video"?"找视频":(m==="cctv"||m==="cctvsearch"?"搜栏目/节目":(m==="lostmedia"?"搜条目":"检索")));
   $("side").classList.remove("hidden");
-  if(m==="video")$("side").classList.add("hidden");
+  if(m==="video"||m==="cctv"||m==="cctvsearch"||m==="lostmedia")$("side").classList.add("hidden");
   if(m==="wayback")$("side").innerHTML="";
   else if($("side").querySelector(".thumbs"))$("side").innerHTML="";
-  if(m==="wayback"||m==="video")hideDetail();
-  $("q").placeholder=m==="wayback"?T("网址 / 域名，或关键词（按主题找站），例如 example.com、音乐"):(m==="video"?T("输入关键词搜索 Internet Archive 视频，或粘贴 YouTube / B站 / Vimeo / archive.org 链接导入"):T("输入中文关键词，例如：民国 画报 / 上海 电影院"));
+  if(m==="wayback"||m==="video"||m==="cctv"||m==="cctvsearch"||m==="lostmedia")hideDetail();
+  $("q").placeholder=m==="wayback"?T("网址 / 域名，或关键词（按主题找站），例如 example.com、音乐")
+    :(m==="video"?T("输入关键词搜索 Internet Archive 视频，或粘贴 YouTube / B站 / Vimeo / archive.org 链接导入")
+    :(m==="cctv"?T("输入栏目名搜索（如 新闻联播 / 典籍里的中国）；留空按频道/分类/首字母浏览")
+    :(m==="cctvsearch"?T("输入节目关键词，搜索央视网官方节目库，例如：典籍里的中国")
+    :(m==="lostmedia"?T("输入失传媒体条目中文名或拼音，例如：广告の小曲 / 芒果不吐皮")
+    :T("输入中文关键词，例如：民国 画报 / 上海 电影院")))));
   $("notice").innerHTML="";$("aiPane").innerHTML="";$("countChip").textContent="";
-  $("tablewrap").innerHTML='<div class="state" id="state" style="text-align:left">'+homeCards(m)+'</div>'
+  $("tablewrap").innerHTML='<div class="state" id="state" style="text-align:left">'+modeIntro(m)+'</div>'
     +'<table class="grid" id="grid" style="display:none"><colgroup><col><col style="width:70px"><col style="width:76px"><col style="width:74px"><col style="width:104px"></colgroup><thead id="thead"></thead><tbody id="tbody"></tbody></table>'
-    +'<div id="wbView" style="display:none"></div><div id="videoView" style="display:none"></div>';
+    +'<div id="wbView" style="display:none"></div><div id="videoView" style="display:none"></div>'
+    +'<div id="cctvView" style="display:none"></div><div id="lmView" style="display:none"></div>';
   S.loading=false;
   $("pager").style.display="none";
   setStatus('<span class="dot"></span>就绪');
   S.page=1;
   if(m==="video")videoLoad(1);
+  if(m==="cctv")runCctvColumns();
+  if(m==="lostmedia")runLostMedia();
 }
 $("modeTabs").addEventListener("click",function(e){
+  var b=e.target.closest("button[data-cat]");if(!b||b.disabled)return;
+  setCategory(b.dataset.cat);
+});
+$("subTabs").addEventListener("click",function(e){
   var b=e.target.closest("button[data-mode]");if(!b)return;
   setMode(b.dataset.mode);
-  if(S.q)run(S.mode==="wayback"?"wayback":"normal");
+  if(S.q)run("normal");
+});
+$("catHome").onclick=function(){setMode("home");};
+document.addEventListener("click",function(e){
+  var c=e.target.closest(".homecard[data-cat]");if(!c)return;
+  setCategory(c.dataset.cat);
+});
+
+/* ---------------- CCTV 栏目库 / 节目搜索 / 失传媒体维基联动 ---------------- */
+function shidangImport(urls){
+  var lines=(Array.isArray(urls)?urls:String(urls||"").split(/\r?\n/)).map(function(s){return String(s||"").trim();}).filter(function(s){return /^https?:\/\//i.test(s);});
+  if(!lines.length){toast("没有可导入的链接",true);return;}
+  toast("正在导入 "+lines.length+" 条链接…");
+  var ok=0,fail=0,CH=8,batches=[];
+  for(var i=0;i<lines.length;i+=CH)batches.push(lines.slice(i,i+CH));
+  var idx=0;
+  function next(){
+    if(idx>=batches.length){
+      toast("导入完成：成功 "+ok+(fail?("，失败 "+fail):""));
+      return;
+    }
+    var batch=batches[idx++];
+    api("/api/video/import_many",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:batch.join("\n")})})
+      .then(function(d){
+        ((d&&d.results)||[]).forEach(function(r){if(r.ok)ok++;else fail++;});
+        setTimeout(next,150);
+      })
+      .catch(function(){fail+=batch.length;setTimeout(next,150);});
+  }
+  next();
+}
+var ccInit=false;
+function ccInitUI(){
+  if(ccInit)return;ccInit=true;
+  for(var i=0;i<26;i++){
+    var L=String.fromCharCode(65+i),o=document.createElement("option");
+    o.value=L;o.textContent=L;$("ccLetter").appendChild(o);
+  }
+  ["ccChannel","ccCategory","ccLetter"].forEach(function(id){
+    $(id).onchange=function(){S.page=1;runCctvColumns();};
+  });
+  $("ccReset").onclick=function(){
+    $("ccChannel").value="";$("ccCategory").value="";$("ccLetter").value="";
+    $("q").value="";S.q="";S.page=1;runCctvColumns();
+  };
+}
+function runCctvColumns(){
+  ccInitUI();
+  var q=($("q").value||"").trim();S.q=q;MODEQ[S.mode]=q;
+  $("state").style.display="none";$("grid").style.display="none";$("wbView").style.display="none";
+  var v=$("cctvView");v.style.display="";v.innerHTML='<div class="state">正在加载 CCTV 栏目库…</div>';
+  var url="/api/video/cctv/columns?q="+encodeURIComponent(q)
+    +"&channel="+encodeURIComponent($("ccChannel").value)
+    +"&category="+encodeURIComponent($("ccCategory").value)
+    +"&letter="+encodeURIComponent($("ccLetter").value)
+    +"&page="+S.page;
+  api(url).then(function(d){
+    if(!d||!d.ok)throw new Error((d&&d.message)||"栏目库加载失败");
+    if(d.channels&&$("ccChannel").options.length<=1){
+      d.channels.forEach(function(c){var o=document.createElement("option");o.value=c.id;o.textContent=c.name;$("ccChannel").appendChild(o);});
+    }
+    if(d.categories&&$("ccCategory").options.length<=1){
+      d.categories.forEach(function(c){var o=document.createElement("option");o.value=c;o.textContent=c;$("ccCategory").appendChild(o);});
+    }
+    $("countChip").textContent="共 "+d.total+" 个栏目";
+    if(!d.items||!d.items.length){v.innerHTML='<div class="state">没有匹配的栏目，试试放宽筛选条件</div>';$("pager").style.display="none";return;}
+    var cards=d.items.map(function(it){
+      var last=it.lastVideoUrl||"";
+      return '<div class="colcard">'
+        +(it.logo?'<img src="'+esc(it.logo)+'" loading="lazy" alt="">':'')
+        +'<div class="ccb"><div class="cct">'+esc(it.name)+'</div>'
+        +'<div class="ccm">'+esc(it.channel)+(it.playdate?' · '+esc(it.playdate):'')+'</div>'
+        +(it.brief?'<div class="ccd">'+esc(it.brief)+'</div>':'')
+        +'<div class="ccact">'
+        +(last?'<button class="btn btn-quiet" data-cc-import="'+esc(last)+'" title="把最新一期导入视频考古库：可用性检查 + 证据链 + 媒体下载">导入最新一期</button>':'')
+        +'<button class="btn btn-quiet" data-cc-hist="'+esc(it.name)+'" title="用央视网节目库搜索该栏目的历史节目">搜历史</button>'
+        +'<a class="btn btn-quiet" href="'+esc(it.website||"#")+'" target="_blank" rel="noopener">栏目官网</a>'
+        +'</div></div></div>';
+    }).join("");
+    v.innerHTML='<div style="padding:10px 14px 0;color:var(--muted);font-size:11px">'
+      +'官方栏目数据（央视网栏目大全）；「导入最新一期」在视频考古类里查状态、存证、下载媒体，「搜历史」查该栏目历年节目。</div>'
+      +'<div class="colgrid">'+cards+'</div>';
+    S.total=d.total;S.pageSize=20;renderPager();
+  }).catch(function(e){v.innerHTML='<div class="state">栏目库加载失败：'+esc(e.message)+'</div>';});
+}
+function runCctvSearch(){
+  var q=($("q").value||"").trim();S.q=q;MODEQ[S.mode]=q;
+  if(!q){$("state").style.display="";$("state").innerHTML=modeIntro("cctvsearch");$("cctvView").style.display="none";$("pager").style.display="none";return;}
+  $("state").style.display="none";$("grid").style.display="none";$("wbView").style.display="none";
+  var v=$("cctvView");v.style.display="";v.innerHTML='<div class="state">正在搜索央视网节目库…</div>';
+  api("/api/video/search?q="+encodeURIComponent(q)+"&platform=cctv&page="+S.page+"&pageSize=20").then(function(d){
+    if(!d||!d.ok)throw new Error((d&&d.message)||"搜索失败");
+    $("countChip").textContent="命中 "+d.total+" 条节目";
+    if(!d.items||!d.items.length){v.innerHTML='<div class="state">没有命中节目</div>';$("pager").style.display="none";return;}
+    var rows=d.items.map(function(it){
+      return '<div class="lmcard" style="margin-bottom:8px">'
+        +'<div class="lmt">'+esc(it.title)+'</div>'
+        +'<div class="lmm">'+esc(it.creatorName||"")+(it.publishedAt?' · '+esc(it.publishedAt):'')
+        +(it.durationSeconds?' · '+Math.round(it.durationSeconds/60)+' 分钟':'')+(it.inLibrary?' · 已在库':'')+'</div>'
+        +'<div class="lma"><button class="btn btn-quiet" data-cc-import="'+esc(it.canonicalUrl)+'">导入视频考古</button>'
+        +'<a class="btn btn-quiet" href="'+esc(it.canonicalUrl)+'" target="_blank" rel="noopener">打开央视页</a></div></div>';
+    }).join("");
+    v.innerHTML='<div style="max-width:920px">'+rows+'</div>'+(d.notice?'<div style="padding:8px 14px;color:var(--warn);font-size:11px">'+esc(d.notice)+'</div>':"");
+    S.total=d.total;S.pageSize=20;renderPager();
+  }).catch(function(e){v.innerHTML='<div class="state">搜索失败：'+esc(e.message)+'</div>';});
+}
+function closeLmDlg(){$("lmScrim").classList.remove("open");$("lmDlg").classList.remove("open");}
+$("lmClose").onclick=closeLmDlg;$("lmScrim").onclick=closeLmDlg;
+function showLostMediaEntry(slug){
+  $("lmDlgTitle").textContent="失传媒体中文维基 · 条目";
+  $("lmDlgBody").innerHTML="正在读取条目…";
+  $("lmScrim").classList.add("open");$("lmDlg").classList.add("open");
+  api("/api/lostmedia/entry?slug="+encodeURIComponent(slug)).then(function(d){
+    if(!d||!d.ok)throw new Error((d&&d.message)||"读取失败");
+    var e=d.entry,links=e.links||[];
+    var h='<div style="font-size:14px;font-weight:700;margin-bottom:6px">'+esc(e.title)+'</div>'
+      +'<div style="font-size:11px;color:var(--muted);margin-bottom:10px"><a href="'+esc(e.url)+'" target="_blank" rel="noopener">'+esc(e.url)+'</a></div>'
+      +'<div style="font-size:11.5px;line-height:1.7;color:var(--ink2);border:1px solid var(--line3);border-radius:5px;padding:9px 11px;background:var(--panel2);max-height:180px;overflow:auto">'+esc(e.summary)+'</div>'
+      +'<div style="margin-top:12px;font-size:12px;font-weight:700">正文中的视频链接 · '+links.length+'</div>';
+    if(links.length){
+      h+='<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap"><button class="btn btn-primary" data-lm-import-all="'+esc(links.join("\n"))+'">一键导入全部 '+links.length+' 条到视频考古</button></div>'
+        +'<div style="margin-top:8px;font-size:11px;line-height:1.9;word-break:break-all">'
+        +links.map(function(u){return '<div><a href="'+esc(u)+'" target="_blank" rel="noopener">'+esc(u)+'</a></div>';}).join("")+'</div>';
+    }else h+='<div style="color:var(--muted);font-size:11.5px;margin-top:6px">该条目正文未发现可直接解析的视频链接。</div>';
+    $("lmDlgBody").innerHTML=h;
+  }).catch(function(err){$("lmDlgBody").innerHTML="读取失败："+esc(err.message);});
+}
+function runLostMedia(){
+  var q=($("q").value||"").trim();S.q=q;MODEQ[S.mode]=q;
+  $("state").style.display="none";$("grid").style.display="none";$("wbView").style.display="none";
+  var v=$("lmView");v.style.display="";v.innerHTML='<div class="state">正在读取失传媒体中文维基条目索引…</div>';
+  api("/api/lostmedia/search?q="+encodeURIComponent(q)+"&page="+S.page+"&pageSize=24").then(function(d){
+    if(!d||!d.ok)throw new Error((d&&d.message)||"索引读取失败");
+    $("countChip").textContent="共 "+d.total+" 个条目";
+    if(!d.items||!d.items.length){v.innerHTML='<div class="state">没有匹配的条目</div>';$("pager").style.display="none";return;}
+    var cards=d.items.map(function(it){
+      return '<div class="lmcard"><div class="lmt">'+esc(it.title)+'</div>'
+        +'<div class="lmm">'+esc(it.slug)+(it.hasChineseTitle?'':' · 拼音条目')+(it.updated?' · '+esc(it.updated.slice(0,10)):'')+'</div>'
+        +'<div class="lma"><button class="btn btn-quiet" data-lm-open="'+esc(it.slug)+'">条目与视频链接</button>'
+        +'<a class="btn btn-quiet" href="'+esc(it.url)+'" target="_blank" rel="noopener">打开维基</a></div></div>';
+    }).join("");
+    v.innerHTML='<div style="padding:10px 14px 0;color:var(--muted);font-size:11px">'
+      +'数据源：失传媒体中文维基官方 sitemap + 站内资讯索引；点条目可提取正文里的 B站 / YouTube / IA 等视频链接并一键导入拾档。</div>'
+      +'<div class="lmgrid">'+cards+'</div>';
+    S.total=d.total;S.pageSize=24;renderPager();
+  }).catch(function(e){v.innerHTML='<div class="state">维基索引读取失败：'+esc(e.message)+'</div>';});
+}
+document.addEventListener("click",function(e){
+  var b=e.target.closest("[data-cc-import]");if(b){shidangImport([b.dataset.ccImport]);return;}
+  b=e.target.closest("[data-cc-hist]");if(b){
+    setMode("cctvsearch");$("q").value=b.dataset.ccHist;S.q=b.dataset.ccHist;MODEQ["cctvsearch"]=S.q;S.page=1;runCctvSearch();return;
+  }
+  b=e.target.closest("[data-lm-open]");if(b){showLostMediaEntry(b.dataset.lmOpen);return;}
+  b=e.target.closest("[data-lm-import-all]");if(b){shidangImport(b.dataset.lmImportAll.split("\n"));closeLmDlg();return;}
 });
 
 /* ---------------- toolbar ---------------- */
@@ -3597,9 +3907,8 @@ api("/api/meta").then(function(m){
   autoCheckUpdate();
   var qp=new URLSearchParams(location.search).get("q");
   var mp=new URLSearchParams(location.search).get("mode");
-  if(mp==="wayback"||mp==="archive") setMode(mp);
-  if(qp){$("q").value=qp;S.q=qp;MODEQ[S.mode]=qp;run(S.mode==="wayback"?"wayback":"normal");}
-  else $("q").focus();
+  if(mp==="wayback"||mp==="archive"||mp==="video"||mp==="cctv"||mp==="cctvsearch"||mp==="lostmedia") setMode(mp);
+  if(qp){ if(S.mode==="home")setMode("archive"); $("q").value=qp;S.q=qp;MODEQ[S.mode]=qp;run(S.mode==="wayback"?"wayback":"normal"); }
 }).catch(function(){setStatus('<span class="dot off"></span>本地服务未响应');});
 
 })();

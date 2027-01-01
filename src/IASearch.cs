@@ -2988,7 +2988,8 @@ namespace ShiDang
                     || path == "/api/expand" || path == "/api/meta"
                     || path == "/api/video/providers" || path == "/api/video/list" || path == "/api/video/detail"
                     || path == "/api/video/search" || path == "/api/video/export" || path == "/api/video/archive"
-                    || path == "/api/video/notable" || path == "/api/video/media/status")
+                    || path == "/api/video/notable" || path == "/api/video/media/status"
+                    || path == "/api/video/cctv/columns" || path == "/api/lostmedia/search" || path == "/api/lostmedia/entry")
                 {
                     var site = ctx.Request.Headers["Sec-Fetch-Site"];
                     if (!string.IsNullOrEmpty(site) &&
@@ -3077,6 +3078,9 @@ namespace ShiDang
                 case "/api/video/import_notable": await HandleVideoNotableImport(ctx).ConfigureAwait(false); break;
                 case "/api/video/media/download": HandleVideoMediaDownload(ctx); break;
                 case "/api/video/media/status": HandleVideoMediaStatus(ctx); break;
+                case "/api/video/cctv/columns": HandleCctvColumns(ctx); break;
+                case "/api/lostmedia/search": HandleLostMediaSearch(ctx); break;
+                case "/api/lostmedia/entry": HandleLostMediaEntry(ctx); break;
                 case "/api/video/archive": HandleVideoArchive(ctx); break;
                 case "/api/search": await HandleSearch(ctx).ConfigureAwait(false); break;
                 case "/api/item": await HandleItem(ctx).ConfigureAwait(false); break;

@@ -19,6 +19,228 @@ using System.Threading.Tasks;
 
 namespace ShiDang
 {
+    // CCTV 官网「栏目大全」数据源：api.cntv.cn/lanmu/columnSearch（350 个官方栏目）
+    // 频道 / 分类 / 首字母三维筛选与官网一致；拾档额外提供栏目名搜索、最新一期一键导入与历史检索
+    internal static class CctvCatalog
+    {
+        public static readonly string[] Channels = new[]
+        {
+            "EPGC1386744804340101|CCTV-1 综合", "EPGC1386744804340102|CCTV-2 财经",
+            "EPGC1386744804340103|CCTV-3 综艺", "EPGC1386744804340104|CCTV-4 中文国际",
+            "EPGC1386744804340107|CCTV-5 体育", "EPGC1386744804340108|CCTV-6 电影",
+            "EPGC1386744804340109|CCTV-7 国防军事", "EPGC1386744804340110|CCTV-8 电视剧",
+            "EPGC1386744804340112|CCTV-9 纪录", "EPGC1386744804340113|CCTV-10 科教",
+            "EPGC1386744804340114|CCTV-11 戏曲", "EPGC1386744804340115|CCTV-12 社会与法",
+            "EPGC1386744804340116|CCTV-13 新闻", "EPGC1386744804340117|CCTV-14 少儿",
+            "EPGC1386744804340118|CCTV-15 音乐", "EPGC1634630207058998|CCTV-16 奥林匹克",
+            "EPGC1563932742616872|CCTV-17 农业农村"
+        };
+        public static readonly string[] Categories = new[]
+        {
+            "新闻", "体育", "综艺", "健康", "生活", "科教", "经济", "农业", "法治",
+            "军事", "少儿", "动画", "纪实", "戏曲", "音乐", "电影电视剧"
+        };
+
+        static readonly object Gate = new object();
+        static string CacheKey = "";
+        static string CacheBody = "";
+        static DateTime CacheAt = DateTime.MinValue;
+
+        public static string Fetch(string letter, string category, string channel, int page, int n)
+        {
+            var key = letter + "|" + category + "|" + channel + "|" + page + "|" + n;
+            lock (Gate)
+            {
+                if (CacheKey == key && (DateTime.Now - CacheAt).TotalMinutes < 30) return CacheBody;
+            }
+            var url = "https://api.cntv.cn/lanmu/columnSearch?fl=" + Uri.EscapeDataString(letter ?? "")
+                + "&fc=" + Uri.EscapeDataString(category ?? "")
+                + "&cid=" + Uri.EscapeDataString(channel ?? "")
+                + "&p=" + page.ToString(CultureInfo.InvariantCulture)
+                + "&n=" + n.ToString(CultureInfo.InvariantCulture)
+                + "&serviceId=tvcctv&t=json";
+            var raw = VideoMeta.HttpGet(url, 20000);
+            var parts = raw.Split(new[] { '|' }, 2);
+            if (parts[0] != "200") return "ERR|" + (parts.Length > 1 ? parts[1] : parts[0]);
+            lock (Gate) { CacheKey = key; CacheBody = parts[1]; CacheAt = DateTime.Now; }
+            return parts[1];
+        }
+
+        public static List<Dictionary<string, object>> Parse(string json, out int numFound)
+        {
+            numFound = 0;
+            var result = new List<Dictionary<string, object>>();
+            var root = Json.Obj(json);
+            if (root == null) return result;
+            var resp = Json.D(root, "response");
+            if (resp == null) return result;
+            numFound = Json.I(resp, "numFound");
+            var docs = Json.A(resp, "docs");
+            if (docs == null) return result;
+            foreach (var o in docs)
+            {
+                var d = Json.D(o);
+                if (d == null) continue;
+                var last = Json.D(d, "lastVIDE");
+                result.Add(new Dictionary<string, object>
+                {
+                    { "columnId", Json.S(d, "column_id") },
+                    { "name", Json.S(d, "column_name") },
+                    { "channel", Json.S(d, "channel_name") },
+                    { "playdate", Json.S(d, "column_playdate") },
+                    { "logo", Json.S(d, "column_logo") },
+                    { "website", Json.S(d, "column_website") },
+                    { "brief", Json.S(d, "column_brief") },
+                    { "firstClass", Json.S(d, "column_firstclass") },
+                    { "secondClass", Json.S(d, "column_secondclass") },
+                    { "lastVideoUrl", last == null ? "" : Json.S(last, "videoUrl") },
+                    { "lastVideoTitle", last == null ? "" : Json.S(last, "videoTitle") },
+                    { "lastVideoImage", last == null ? "" : Json.S(last, "videoImage") },
+                    { "lastVideoTime", last == null ? "" : Json.S(last, "videoTime") }
+                });
+            }
+            return result;
+        }
+    }
+
+    // 失传媒体中文维基（lostmedia.wikidot.com）联动：
+    // 公开匿名接口限制（XML-RPC 需 API key），改用官方 sitemap.xml（3761 URL / 2595 条目）
+    // + 站内资讯页（list:found / found-list:20xx）的中文标题↔slug 映射，零凭据、可缓存
+    internal static class LostMediaWiki
+    {
+        const string Base = "https://lostmedia.wikidot.com/";
+        static readonly object Gate = new object();
+        static readonly Dictionary<string, string> Titles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        static readonly List<Dictionary<string, object>> Entries = new List<Dictionary<string, object>>();
+        static DateTime IndexAt = DateTime.MinValue;
+
+        static readonly Regex SlugOk = new Regex(@"^[a-z0-9][a-z0-9\-_]{0,90}$", RegexOptions.IgnoreCase);
+        static readonly Regex LocRx = new Regex(@"<loc>\s*https?://lostmedia\.wikidot\.com/([^<]+?)\s*</loc>(?:\s*<lastmod>([^<]+)</lastmod>)?", RegexOptions.IgnoreCase);
+        static readonly Regex LinkRx = new Regex(@"<a[^>]+href=""(?:https?://lostmedia\.wikidot\.com)?/([a-z0-9\-_]+)""[^>]*>([\s\S]*?)</a>", RegexOptions.IgnoreCase);
+        static readonly Regex VideoLinkRx = new Regex(@"https?://(?:[a-z0-9\-]+\.)?(?:bilibili\.com/video/|b23\.tv/|youtube\.com/watch|youtu\.be/|archive\.org/details/|v\.qq\.com/x/cover/|cctv\.com/\d{4}/\d{2}/\d{2}/VIDE|cntv\.cn/\d{4}/\d{2}/\d{2}/VIDE)[^\s""<>\]\)]+", RegexOptions.IgnoreCase);
+
+        public static bool ValidSlug(string s) { return !string.IsNullOrEmpty(s) && SlugOk.IsMatch(s); }
+
+        static string StripTags(string s)
+        {
+            var t = Regex.Replace(s ?? "", @"<[^>]+>", "");
+            t = System.Net.WebUtility.HtmlDecode(t);
+            return Regex.Replace(t, @"\s+", " ").Trim();
+        }
+
+        static void EnsureIndex(bool force)
+        {
+            lock (Gate)
+            {
+                if (!force && (DateTime.Now - IndexAt).TotalHours < 1 && Entries.Count > 0) return;
+                var tmpTitles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var tmpEntries = new List<Dictionary<string, object>>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                // 1) 中文标题索引：站内资讯页的链接文本即条目中文名
+                // all:all 与四个字母分卷提供全站中文标题↔slug 映射，大幅提升中文召回
+                var infoPages = new[]
+                {
+                    "all:all", "all:abcdefg", "all:hijklmn", "all:opqrst", "all:uvwxyz",
+                    "list:found", "found-list:2027", "found-list:2026", "found-list:2025", "found-list:2024"
+                };
+                foreach (var pg in infoPages)
+                {
+                    var raw = VideoMeta.HttpGet(Base + pg, 20000);
+                    var p = raw.Split(new[] { '|' }, 2);
+                    if (p[0] != "200" || p.Length < 2) continue;
+                    foreach (Match m in LinkRx.Matches(p[1]))
+                    {
+                        var slug = m.Groups[1].Value;
+                        var title = StripTags(m.Groups[2].Value);
+                        if (!ValidSlug(slug) || title.Length < 2 || title.Length > 120) continue;
+                        if (!tmpTitles.ContainsKey(slug)) tmpTitles[slug] = title;
+                    }
+                }
+                // 2) 全站条目清单：sitemap.xml
+                var sm = VideoMeta.HttpGet(Base + "sitemap.xml", 30000);
+                var sp = sm.Split(new[] { '|' }, 2);
+                if (sp[0] == "200" && sp.Length > 1)
+                {
+                    foreach (Match m in LocRx.Matches(sp[1]))
+                    {
+                        var slug = m.Groups[1].Value;
+                        if (!ValidSlug(slug) || slug.StartsWith("deleted-", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (slug.IndexOf(':') >= 0) continue;
+                        if (!seen.Add(slug)) continue;
+                        string title;
+                        tmpEntries.Add(new Dictionary<string, object>
+                        {
+                            { "slug", slug },
+                            { "title", tmpTitles.TryGetValue(slug, out title) ? title : slug },
+                            { "hasChineseTitle", tmpTitles.ContainsKey(slug) },
+                            { "updated", m.Groups[2].Success ? m.Groups[2].Value : "" },
+                            { "url", Base + slug }
+                        });
+                    }
+                }
+                Titles.Clear();
+                foreach (var kv in tmpTitles) Titles[kv.Key] = kv.Value;
+                Entries.Clear();
+                Entries.AddRange(tmpEntries);
+                IndexAt = DateTime.Now;
+            }
+        }
+
+        public static List<Dictionary<string, object>> Search(string q, int page, int pageSize, out int total)
+        {
+            EnsureIndex(false);
+            var list = Entries;
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                var needle = q.Trim();
+                list = Entries.Where(e =>
+                    e["title"].ToString().IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
+                    || e["slug"].ToString().IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+            }
+            else
+            {
+                // 无关键词时按最近更新排序（考古线索优先看最新）
+                list = Entries.OrderByDescending(e => e["updated"].ToString()).ToList();
+            }
+            total = list.Count;
+            var skip = (page - 1) * pageSize;
+            return list.Skip(skip).Take(pageSize).ToList();
+        }
+
+        public static Dictionary<string, object> Entry(string slug)
+        {
+            if (!ValidSlug(slug)) return null;
+            EnsureIndex(false);
+            var raw = VideoMeta.HttpGet(Base + slug, 25000);
+            var p = raw.Split(new[] { '|' }, 2);
+            if (p[0] != "200" || p.Length < 2) return null;
+            var html = p[1];
+            var tm = Regex.Match(html, @"<title>([\s\S]*?)</title>", RegexOptions.IgnoreCase);
+            var title = tm.Success ? StripTags(tm.Groups[1].Value).Replace(" - 失传媒体中文维基", "").Trim() : slug;
+            string zh;
+            if (Titles.TryGetValue(slug, out zh) && !string.IsNullOrEmpty(zh)) title = zh;
+            // 正文起于 main-content，止于讨论区/页脚
+            var start = html.IndexOf("id=\"main-content\"", StringComparison.OrdinalIgnoreCase);
+            var body = start >= 0 ? html.Substring(start) : html;
+            var end = body.IndexOf("id=\"page-options-bottom\"", StringComparison.OrdinalIgnoreCase);
+            if (end > 0) body = body.Substring(0, end);
+            var plain = StripTags(body);
+            var links = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match m in VideoLinkRx.Matches(body))
+            {
+                var u = System.Net.WebUtility.HtmlDecode(m.Value).TrimEnd('.', ',', ';', '。', '，');
+                if (seen.Add(u)) links.Add(u);
+            }
+            return new Dictionary<string, object>
+            {
+                { "slug", slug }, { "title", title }, { "url", Base + slug },
+                { "summary", plain.Length > 420 ? plain.Substring(0, 420) + "…" : plain },
+                { "links", links }
+            };
+        }
+    }
+
     internal sealed class SqliteDb : IDisposable
     {
         const string DLL = "winsqlite3.dll";
@@ -1361,6 +1583,84 @@ namespace ShiDang
             }
         }
 
+        // CCTV 官网「栏目大全」：频道/分类/首字母三维筛选 + 栏目名搜索
+        void HandleCctvColumns(HttpListenerContext ctx)
+        {
+            try
+            {
+                var q = QS(ctx, "q").Trim();
+                var channel = QS(ctx, "channel").Trim();
+                var category = QS(ctx, "category").Trim();
+                var letter = QS(ctx, "letter").Trim().ToUpperInvariant();
+                int page = Math.Max(1, Math.Min(20, int.TryParse(QS(ctx, "page"), out var pg) ? pg : 1));
+                if (channel.Length > 0 && !CctvCatalog.Channels.Any(c => c.StartsWith(channel + "|", StringComparison.Ordinal))) channel = "";
+                if (category.Length > 0 && Array.IndexOf(CctvCatalog.Categories, category) < 0) category = "";
+                if (letter.Length > 0 && !(letter.Length == 1 && letter[0] >= 'A' && letter[0] <= 'Z')) letter = "";
+
+                var items = new List<Dictionary<string, object>>();
+                int total = 0;
+                if (q.Length > 0)
+                {
+                    // 官方接口不提供栏目名关键词检索，翻页取全量栏目后在服务端过滤（350 条 ≈ 18 页，上限 20 页）
+                    for (var p = 1; p <= 20; p++)
+                    {
+                        var json = CctvCatalog.Fetch(letter, category, channel, p, 20);
+                        int found;
+                        var batch = CctvCatalog.Parse(json, out found);
+                        total = found;
+                        if (batch.Count == 0) break;
+                        foreach (var it in batch)
+                            if (it["name"].ToString().IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                                || it["brief"].ToString().IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0
+                                || it["channel"].ToString().IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0)
+                                items.Add(it);
+                    }
+                }
+                else
+                {
+                    var json = CctvCatalog.Fetch(letter, category, channel, page, 20);
+                    items = CctvCatalog.Parse(json, out total);
+                }
+                SendJson(ctx, new
+                {
+                    ok = true, total = total, page = page, pageSize = 20, q = q,
+                    channel = channel, category = category, letter = letter,
+                    channels = CctvCatalog.Channels.Select(c => { var p = c.Split('|'); return new { id = p[0], name = p[1] }; }).ToList(),
+                    categories = CctvCatalog.Categories,
+                    items = items
+                });
+            }
+            catch (Exception ex) { SendJson(ctx, new { ok = false, message = ex.Message }, 500); }
+        }
+
+        // 失传媒体中文维基：sitemap 条目索引 + 中文标题搜索
+        void HandleLostMediaSearch(HttpListenerContext ctx)
+        {
+            try
+            {
+                var q = QS(ctx, "q").Trim();
+                int page = Math.Max(1, Math.Min(200, int.TryParse(QS(ctx, "page"), out var pg) ? pg : 1));
+                int size = Math.Max(1, Math.Min(60, int.TryParse(QS(ctx, "pageSize"), out var ps) ? ps : 24));
+                int total;
+                var items = LostMediaWiki.Search(q, page, size, out total);
+                SendJson(ctx, new { ok = true, total = total, page = page, pageSize = size, q = q, items = items });
+            }
+            catch (Exception ex) { SendJson(ctx, new { ok = false, message = ex.Message }, 500); }
+        }
+
+        // 失传媒体中文维基：条目详情 + 正文中的视频链接（供一键导入拾档视频库）
+        void HandleLostMediaEntry(HttpListenerContext ctx)
+        {
+            try
+            {
+                var slug = QS(ctx, "slug").Trim();
+                var entry = LostMediaWiki.Entry(slug);
+                if (entry == null) { SendJson(ctx, new { ok = false, message = "条目不存在或读取失败" }, 404); return; }
+                SendJson(ctx, new { ok = true, entry = entry });
+            }
+            catch (Exception ex) { SendJson(ctx, new { ok = false, message = ex.Message }, 500); }
+        }
+
         // 搜索公开可搜的 Provider（目前：Internet Archive 馆藏视频）
         async Task HandleVideoSearch(HttpListenerContext ctx)
         {
@@ -1999,6 +2299,11 @@ namespace ShiDang
                 check("bv2av invalid rejected", VideoMeta.Bv2Av("BV0000000000") == -1 && VideoMeta.Bv2Av("av123") == -1);
                 check("parse cctv vide", VideoLinks.TryParse("https://tv.cctv.com/2022/09/23/VIDEz8EmdDvdClRNjbo5Eb7O220923.shtml", out p, out v, out c) && p == "cctv" && v == "VIDEz8EmdDvdClRNjbo5Eb7O220923");
                 check("parse cctv v-subdomain", VideoLinks.TryParse("https://v.cctv.com/2023/01/01/VIDEabcd1234EFGH5678.shtml", out p, out v, out c) && p == "cctv" && v == "VIDEabcd1234EFGH5678");
+                check("cctv catalog dimensions", CctvCatalog.Channels.Length == 17 && CctvCatalog.Categories.Length == 16);
+                int colFound;
+                var cols = CctvCatalog.Parse("{\"response\":{\"numFound\":350,\"docs\":[{\"column_name\":\"新闻联播\",\"channel_name\":\"CCTV-1 综合\",\"lastVIDE\":{\"videoUrl\":\"https://tv.cctv.com/2026/12/31/VIDE1.shtml\"}}]}}", out colFound);
+                check("cctv catalog parse", colFound == 350 && cols.Count == 1 && cols[0]["name"].ToString() == "新闻联播" && cols[0]["lastVideoUrl"].ToString().EndsWith("VIDE1.shtml"));
+                check("lostmedia slug guard", LostMediaWiki.ValidSlug("guang-gao-de-xiao-qu") && !LostMediaWiki.ValidSlug("../etc/passwd") && !LostMediaWiki.ValidSlug("list:found"));
             }
             catch (Exception ex)
             {
