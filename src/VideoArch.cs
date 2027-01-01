@@ -1045,6 +1045,47 @@ namespace ShiDang
             SendJson(ctx, new { ok = true, evidence = EvidenceJson(ev) });
         }
 
+        // GET /api/video/notable：内置知名考古案例列表（说明 + 链接入口）
+        void HandleVideoNotable(HttpListenerContext ctx)
+        {
+            var list = new List<object>();
+            foreach (var c in NotableCase.All()) list.Add(c.ToJson());
+            SendJson(ctx, new { ok = true, cases = list });
+        }
+
+        // POST /api/video/import_notable {id}：把案例的全部链接导入视频库，
+        // 并把案例说明以 case_note 证据挂到每条导入记录上（sourceUrl=notable:<id> 去重，重复导入不重复挂）
+        async Task HandleVideoNotableImport(HttpListenerContext ctx)
+        {
+            try
+            {
+                var d = Json.Obj(Body(ctx)) ?? new Dictionary<string, object>();
+                var c = NotableCase.Find(Json.S(d, "id").Trim());
+                if (c == null) { SendJson(ctx, new { ok = false, message = "未找到该案例" }, 404); return; }
+                var store = VideoDb();
+                if (!store.Ready) { SendJson(ctx, new { ok = false, message = "视频库不可用：" + (store.LastError ?? "") }, 500); return; }
+                var results = new List<object>();
+                foreach (var l in c.Links)
+                {
+                    ImportOutcome o;
+                    try { o = ImportOneUrl(store, l[1]); }
+                    catch (Exception ex) { o = new ImportOutcome { Url = l[1], Message = ex.Message }; }
+                    if (o.Ok && !string.IsNullOrEmpty(o.Id) && !store.HasEvidence(o.Id, "case_note", "notable:" + c.Id))
+                    {
+                        store.AddEvidence(new VideoEvidenceRec
+                        {
+                            VideoId = o.Id, EvidenceType = "case_note", SourceUrl = "notable:" + c.Id, SourcePlatform = "builtin",
+                            CapturedAt = "", Notes = "知名案例《" + c.Title + "》：" + c.Summary, Reliability = "curated"
+                        });
+                    }
+                    results.Add(new { url = l[1], label = l[0], ok = o.Ok, id = o.Id, title = o.Title, platform = o.Platform, status = o.Status, message = o.Message });
+                    await Task.Delay(200).ConfigureAwait(false);
+                }
+                SendJson(ctx, new { ok = true, results = results });
+            }
+            catch (Exception ex) { SendJson(ctx, new { ok = false, message = ex.Message }, 500); }
+        }
+
         // 搜索公开可搜的 Provider（目前：Internet Archive 馆藏视频）
         async Task HandleVideoSearch(HttpListenerContext ctx)
         {
@@ -1155,6 +1196,75 @@ namespace ShiDang
                 evidence = store.EvidenceList(v.Id).Select(EvidenceJson).ToList(),
                 assets = store.Assets(v.Id).Select(AssetJson).ToList()
             });
+        }
+
+        // 知名考古案例：对已被反复考古过的视频/网站，内置已验证的结论摘要与链接入口。
+        // 结论只写一手核查过的事实与待办，不预测；链接是入口不是答案。新增案例往 All() 里加
+        internal sealed class NotableCase
+        {
+            public string Id = "", Title = "", Tags = "", Summary = "";
+            public List<string[]> Links = new List<string[]>(); // 每条 {标签, URL}
+
+            public object ToJson()
+            {
+                var ls = new List<object>();
+                foreach (var l in Links) ls.Add(new { label = l[0], url = l[1] });
+                return new { id = Id, title = Title, tags = Tags, summary = Summary, links = ls };
+            }
+
+            public static List<NotableCase> All()
+            {
+                return new List<NotableCase>
+                {
+                    new NotableCase
+                    {
+                        Id = "bilibili-av1", Title = "B站 av1《【公告】》", Tags = "B站 · 失传媒体 · 进行中",
+                        Summary = "官方公告视频，发布 2009-09-09 09:09:09（比 av7 晚 75 天，时间戳系有意安排）。现状 62002「稿件不可见」（非 -404），评论 API 12002 关闭，弹幕池 1.xml 存在但已关闭。三个域名时代快照内容一致：2010-12-10（bilibili.us 最早）、2012-02-20（bilibili.tv）、2014-09-10（bilibili.com），count 接口泄漏 UP 主 mid=492（现名 ANA）。可用→不可见的翻转发生在 2014-09 ~ 2023-12 之间，精确日期待二分。待办：archive.org 的 count 接口（aid=1）、reply API（oid=1）、2010 快照页里的外部视频源链接（B站早年不存视频）。",
+                        Links =
+                        {
+                            new []{"av1 页面", "https://www.bilibili.com/video/av1"},
+                            new []{"av7 现存最早稿件（碧诗，2009-06-26 建站当天）", "https://www.bilibili.com/video/av7"},
+                            new []{"UP 主 mid=492 空间", "https://space.bilibili.com/492"},
+                        }
+                    },
+                    new NotableCase
+                    {
+                        Id = "tudou-prehistory", Title = "土豆网域名史前", Tags = "网站考古 · 域名史前 · 已闭环",
+                        Summary = "tudou.com 首抓 2004-07-27 是域名投资论坛「土豆在线」→ 2005-01-26 美食网 → 2006-03-28 Discuz 论坛「土豆网社区」→ 2006-07-05 改名「土豆社区」→ 2006-08-03 前后视频站迁入。toodou.com 2004-11-19 已有页面（音频播客站「填满IPOD」）；2005-04-15 官宣日 tudou.com 仍是美食站；2005-10-01 快照含「每个人都是生活的导演」等截图特征。该域名史前链路全网检索零命中，本档案为首份系统整理。提醒：h5 播放器对正常 vid 也会 302 到 y404，302 目标不能当删除信号。",
+                        Links =
+                        {
+                            new []{"tudou.com 主页", "https://www.tudou.com/"},
+                            new []{"toodou.com 前身（2004 音频播客站）", "http://www.toodou.com/"},
+                        }
+                    },
+                    new NotableCase
+                    {
+                        Id = "tudou-niu1niu", Title = "niu1niu（扭扭）账号考古", Tags = "土豆 · 用户考古 · 已恢复",
+                        Summary = "2006 年上海闸北播客用户，38 个节目。用户页 Wayback 存 6 次、节目页 Iab5X_ehnkE 存 10 次（2006~2012）。显示名「扭扭」，女；已从快照提取 8 条节目标题（如《黄圣依现场宣布退出〈舞林大会〉》2006-10-19）。今日 8 个节目 URL 全部落回首页壳，Wayback 快照是唯一可考来源。",
+                        Links =
+                        {
+                            new []{"用户页", "https://www.tudou.com/home/niu1niu"},
+                            new []{"节目页", "https://www.tudou.com/programs/view/Iab5X_ehnkE/"},
+                        }
+                    },
+                    new NotableCase
+                    {
+                        Id = "youku-id-system", Title = "优酷 ID 体系与注销号", Tags = "优酷 · 机制说明 · 实测",
+                        Summary = "数字 ID 是本体：id_XMjQ4Mzc2NDI4 解码得 248376428，×4=993505712；首位映射 0-3→M、4-7→N、8-9→O；非 4 倍数样本解码向下取整。注销号案例 null_337975093：4×uid=1351900372 的作者空间已 404（profile_status_error），但视频页源码与粉丝数原样留存——身份层已清、内容层留存，外部无法区分注销/封禁/僵尸清理。本软件导入框直接粘贴 id_XM… 即可解析。",
+                        Links =
+                        {
+                            new []{"示例视频页（伪装 ID）", "https://v.youku.com/v_show/id_XMjQ4Mzc2NDI4.html"},
+                        }
+                    },
+                };
+            }
+
+            public static NotableCase Find(string id)
+            {
+                if (string.IsNullOrEmpty(id)) return null;
+                foreach (var c in All()) if (c.Id == id) return c;
+                return null;
+            }
         }
 
         internal sealed class ImportOutcome
@@ -1479,6 +1589,21 @@ namespace ShiDang
                     check("availability add", av != null && av.Status == "Available");
                     check("availability history", store.AvailabilityHistory(rec.Id).Count == 1);
                 }
+                // 内置知名案例数据完整性（不触网）：id 唯一、标题/摘要非空、链接均为 http(s) 绝对地址
+                var cases = NotableCase.All();
+                var okCases = cases.Count >= 3;
+                var caseIds = new HashSet<string>();
+                foreach (var nc in cases)
+                {
+                    caseIds.Add(nc.Id);
+                    if (string.IsNullOrEmpty(nc.Id) || string.IsNullOrEmpty(nc.Title) || string.IsNullOrEmpty(nc.Summary) || nc.Links.Count == 0)
+                        okCases = false;
+                    else
+                        foreach (var l in nc.Links)
+                            if (l == null || l.Length < 2 || string.IsNullOrEmpty(l[1]) || l[1].IndexOf("http", StringComparison.OrdinalIgnoreCase) != 0)
+                                okCases = false;
+                }
+                check("notable cases valid", okCases && caseIds.Count == cases.Count && NotableCase.Find(cases[0].Id) != null);
             }
             catch (Exception ex)
             {

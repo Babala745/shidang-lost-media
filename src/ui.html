@@ -664,6 +664,7 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
     <button class="btn" id="videoImport" title="粘贴视频链接（YouTube / B站 / Vimeo 等），读取公开元数据并入库">导入链接…</button>
     <button class="btn btn-quiet" id="videoRefresh" title="重新读取本地视频库">刷新库</button>
     <button class="btn btn-quiet" id="videoBatch" title="一次粘贴多条链接导入">批量导入…</button>
+    <button class="btn btn-quiet" id="videoNotable" title="内置已被反复考古过的对象档案：结论摘要 + 链接入口，可一键导入">知名案例</button>
     <span class="sep"></span>
     <select class="mini" id="videoExportFmt" title="导出格式">
       <option value="csv">导出 CSV</option>
@@ -917,6 +918,12 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
     <button class="btn" id="evCancel">取消</button>
     <button class="btn btn-primary" id="evGo">保存</button>
   </footer>
+</div>
+
+<div class="scrim" id="ntScrim"></div>
+<div class="dialog" id="ntDlg" style="width:min(640px,94vw)">
+  <header><b>知名考古案例</b><button class="iconbtn" id="ntClose" title="关闭">✕</button></header>
+  <div class="body" id="ntList" style="max-height:min(64vh,560px);overflow:auto"></div>
 </div>
 
 <script>
@@ -1933,6 +1940,36 @@ function openEv(id){
 }
 function closeEv(){ $("evScrim").classList.remove("open");$("evDlg").classList.remove("open"); }
 $("evClose").onclick=closeEv;$("evCancel").onclick=closeEv;$("evScrim").onclick=closeEv;
+/* ---------------- 知名考古案例 ---------------- */
+function openNotable(){
+  $("ntList").innerHTML='<div class="hint">'+T("读取案例中…")+'</div>';
+  $("ntScrim").classList.add("open");$("ntDlg").classList.add("open");
+  api("/api/video/notable").then(function(d){
+    var list=(d&&d.cases)||[];
+    if(!list.length){ $("ntList").innerHTML='<div class="hint">'+T("暂无案例数据")+'</div>'; return; }
+    $("ntList").innerHTML=list.map(function(c){
+      var links=(c.links||[]).map(function(l){return '<div class="mono" style="margin:2px 0;font-size:10.5px;color:var(--ink2)">'+esc(l.label)+'： '+esc(l.url)+'</div>';}).join("");
+      return '<div style="border:1px solid var(--line2);border-radius:6px;padding:10px 12px;margin-bottom:10px;background:var(--panel2)">'
+        +'<div style="font-size:12.5px;font-weight:bold">'+esc(c.title)+' <span style="font-weight:normal;color:var(--muted);font-size:10.5px;margin-left:4px">'+esc(c.tags||"")+'</span></div>'
+        +'<div style="color:var(--ink2);font-size:11.5px;line-height:1.75;margin:6px 0">'+esc(c.summary)+'</div>'
+        +'<div style="font-size:11px;line-height:1.6">'+links+'</div>'
+        +'<div style="margin-top:8px"><button class="btn btn-primary" data-ntimp="'+esc(c.id)+'">'+T("导入本案例链接到视频库")+'</button></div>'
+        +'</div>';
+    }).join("");
+  }).catch(function(e){ $("ntList").innerHTML='<div class="hint">'+T("读取失败：")+esc(e.message)+'</div>'; });
+}
+function closeNotable(){ $("ntScrim").classList.remove("open");$("ntDlg").classList.remove("open"); }
+$("ntClose").onclick=closeNotable;$("ntScrim").onclick=closeNotable;$("videoNotable").onclick=openNotable;
+function notableImport(id,btn){
+  btn.disabled=true;btn.textContent=T("导入中…");
+  api("/api/video/import_notable",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id})})
+    .then(function(d){
+      var okc=0,fc=0;((d&&d.results)||[]).forEach(function(r){ if(r.ok)okc++; else fc++; });
+      toast(T("案例导入完成：成功 ")+okc+(fc?(T("，失败 ")+fc):""));
+      closeNotable();videoLoad(1);
+    })
+    .catch(function(e){ btn.disabled=false;btn.textContent=T("导入本案例链接到视频库");toast(T("导入失败：")+e.message,true); });
+}
 $("evGo").onclick=function(){
   var vid=EVVID||"";var notes=($("evNotes").value||"").trim();
   if(!vid)return;
@@ -2042,7 +2079,8 @@ document.addEventListener("click",function(e){
   var hd=e.target.closest("[data-hdemo]");
   if(hd){
     var f=hd.getAttribute("data-hdemo");
-    if(f==="_lib_"){ $("q").value=""; S.q=""; MODEQ[S.mode]=""; videoLoad(1); }
+    if(f==="@notable"){ openNotable(); }
+    else if(f==="_lib_"){ $("q").value=""; S.q=""; MODEQ[S.mode]=""; videoLoad(1); }
     else { $("q").value=f; S.q=f; MODEQ[S.mode]=f; if(S.mode==="video")runVideo(); else run("normal"); }
     return;
   }
@@ -2498,7 +2536,7 @@ function homeCards(m){
       +'<div style="border:1px solid var(--line2);border-radius:6px;padding:14px 16px;background:var(--panel2)">'
       +cap("⏪ "+T("网页回溯"))
       +desc(T("输入域名或网址，查它在 Wayback Machine 里的全部历史快照：什么时候上线、改过多少版、什么时候消失。支持按主题找站、年份区间、文件类型筛选，发现快照可一键存 HTML 或直接下载。"))
-      +chips([[T("查 example.com 的历史"),"example.com"],[T("查 bilibili.com 的历史"),"https://www.bilibili.com"],[T("按主题找站：音乐"),"音乐"]])
+      +chips([[T("查 example.com 的历史"),"example.com"],[T("查 bilibili.com 的历史"),"https://www.bilibili.com"],[T("按主题找站：音乐"),"音乐"],[T("案例：土豆域名史前"),"@notable"]])
       +feats([T("快照哨兵监控"),T("AI 解析筛选"),T("快照对比"),T("存 HTML")])
       +'</div></div>';
   }
@@ -2515,7 +2553,7 @@ function homeCards(m){
     +'<div style="border:1px solid var(--line2);border-radius:6px;padding:14px 16px;background:var(--panel2)">'
     +cap("🎬 "+T("视频考古"))
     +desc(T("把视频链接变成带证据链的档案：导入 YouTube / B站 / 优酷 / archive.org 等链接（支持整段分享文本与 b23 等短链），检查可用性、登记 Wayback 历史与人工证据、导出报告；也可直接搜索 IA 馆藏视频。"))
-    +chips([[T("搜 IA 视频「音乐」"),"音乐"],[T("浏览本地视频库"),"_lib_"]])
+    +chips([[T("搜 IA 视频「音乐」"),"音乐"],[T("浏览本地视频库"),"_lib_"],[T("打开知名案例"),"@notable"]])
     +feats([T("链接导入"),T("状态检查"),T("证据登记"),T("存档页面"),T("批量导入"),T("导出报告")])
     +'</div></div>';
 }
@@ -3038,6 +3076,17 @@ var EN={
  "搜「自然灾害 老照片」":"Search \"自然灾害 老照片\"",
  "搜 IA 视频「音乐」":"Search IA videos \"music\"",
  "浏览本地视频库":"Browse local video library",
+ "知名案例":"Notable cases",
+ "知名考古案例":"Notable archaeology cases",
+ "打开知名案例":"Open notable cases",
+ "案例：土豆域名史前":"Case: Tudou domain prehistory",
+ "读取案例中…":"Loading cases…",
+ "暂无案例数据":"No case data",
+ "读取失败：":"Failed to read: ",
+ "导入本案例链接到视频库":"Import case links into video library",
+ "导入中…":"Importing…",
+ "案例导入完成：成功 ":"Case import finished: ok ",
+ "，失败 ":", failed ",
  "快照哨兵监控":"snapshot sentinels",
  "AI 解析筛选":"AI query parsing",
  "快照对比":"snapshot diff",

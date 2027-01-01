@@ -2966,7 +2966,8 @@ namespace ShiDang
         {
             "/api/clear", "/api/shutdown", "/api/open-data", "/api/update/install",
             "/api/favorite", "/api/click", "/api/test-ai", "/api/models", "/api/watch/save",
-            "/api/video/import", "/api/video/check", "/api/video/import_many", "/api/video/evidence/add"
+            "/api/video/import", "/api/video/check", "/api/video/import_many", "/api/video/evidence/add",
+            "/api/video/import_notable"
         };
 
         bool AllowApi(HttpListenerContext ctx, string path)
@@ -2986,7 +2987,8 @@ namespace ShiDang
                     || path == "/api/config" || path == "/api/watch" || path == "/api/cases" || path == "/api/library"
                     || path == "/api/expand" || path == "/api/meta"
                     || path == "/api/video/providers" || path == "/api/video/list" || path == "/api/video/detail"
-                    || path == "/api/video/search" || path == "/api/video/export" || path == "/api/video/archive")
+                    || path == "/api/video/search" || path == "/api/video/export" || path == "/api/video/archive"
+                    || path == "/api/video/notable")
                 {
                     var site = ctx.Request.Headers["Sec-Fetch-Site"];
                     if (!string.IsNullOrEmpty(site) &&
@@ -3069,8 +3071,10 @@ namespace ShiDang
                 case "/api/video/import": await HandleVideoImport(ctx).ConfigureAwait(false); break;
                 case "/api/video/import_many": await HandleVideoImportMany(ctx).ConfigureAwait(false); break;
                 case "/api/video/export": HandleVideoExport(ctx); break;
+                case "/api/video/notable": HandleVideoNotable(ctx); break;
                 case "/api/video/check": await HandleVideoCheck(ctx).ConfigureAwait(false); break;
                 case "/api/video/evidence/add": HandleVideoEvidenceAdd(ctx); break;
+                case "/api/video/import_notable": await HandleVideoNotableImport(ctx).ConfigureAwait(false); break;
                 case "/api/video/archive": HandleVideoArchive(ctx); break;
                 case "/api/search": await HandleSearch(ctx).ConfigureAwait(false); break;
                 case "/api/item": await HandleItem(ctx).ConfigureAwait(false); break;
