@@ -2967,7 +2967,7 @@ namespace ShiDang
             "/api/clear", "/api/shutdown", "/api/open-data", "/api/update/install",
             "/api/favorite", "/api/click", "/api/test-ai", "/api/models", "/api/watch/save",
             "/api/video/import", "/api/video/check", "/api/video/import_many", "/api/video/evidence/add",
-            "/api/video/import_notable"
+            "/api/video/import_notable", "/api/video/media/download"
         };
 
         bool AllowApi(HttpListenerContext ctx, string path)
@@ -2988,7 +2988,7 @@ namespace ShiDang
                     || path == "/api/expand" || path == "/api/meta"
                     || path == "/api/video/providers" || path == "/api/video/list" || path == "/api/video/detail"
                     || path == "/api/video/search" || path == "/api/video/export" || path == "/api/video/archive"
-                    || path == "/api/video/notable")
+                    || path == "/api/video/notable" || path == "/api/video/media/status")
                 {
                     var site = ctx.Request.Headers["Sec-Fetch-Site"];
                     if (!string.IsNullOrEmpty(site) &&
@@ -3075,6 +3075,8 @@ namespace ShiDang
                 case "/api/video/check": await HandleVideoCheck(ctx).ConfigureAwait(false); break;
                 case "/api/video/evidence/add": HandleVideoEvidenceAdd(ctx); break;
                 case "/api/video/import_notable": await HandleVideoNotableImport(ctx).ConfigureAwait(false); break;
+                case "/api/video/media/download": HandleVideoMediaDownload(ctx); break;
+                case "/api/video/media/status": HandleVideoMediaStatus(ctx); break;
                 case "/api/video/archive": HandleVideoArchive(ctx); break;
                 case "/api/search": await HandleSearch(ctx).ConfigureAwait(false); break;
                 case "/api/item": await HandleItem(ctx).ConfigureAwait(false); break;

@@ -1923,13 +1923,39 @@ function videoShowDetail(id){
       h+='<div class="dsec">证据 · '+ev.length+'</div><div style="font-size:11px;line-height:1.8">'
         +ev.slice(0,12).map(function(e){return '<div class="mono">'+esc(e.capturedAt)+' · '+esc(e.evidenceType)+' · '+esc(e.notes)+'</div>';}).join("")+'</div>';
     }
-    // 操作：视频不在可用态时提供 IA 镜像反查；存档页面（浏览器下载 HTML，像存HTML一样）；人工登记证据
+    var as=d.assets||[];
+    if(as.length){
+      h+='<div class="dsec">资产 · '+as.length+'</div><div style="font-size:11px;line-height:1.8">'
+        +as.slice(0,12).map(function(a){
+          var sz=a.fileSize?((a.fileSize/1048576).toFixed(1)+" MB · "):"";
+          return '<div class="mono">'+esc(a.assetType)+' · '+sz+esc(a.sha256?(a.sha256.substring(0,16)+"…"):(a.filePath||a.originalUrl||""))+'</div>';
+        }).join("")+'</div>';
+    }
+    // 操作：视频不在可用态时提供 IA 镜像反查；存档页面（浏览器下载 HTML，像存HTML一样）；人工登记证据；
+    // 媒体下载（捆绑 yt-dlp）：把还在线的视频本体抓成本地文件 + sha256 证据
     if(v.status&&v.status!=="Available")
       h+='<div style="margin-top:8px"><button class="btn btn-quiet" data-vmirror="'+esc(v.id)+'" title="拿标题/作者去 Internet Archive 反查可能的镜像条目">用标题在 IA 搜镜像</button></div>';
     h+='<div style="margin-top:6px"><a class="btn btn-quiet" href="/api/video/archive?id='+esc(v.id)+'" title="抓取视频页面并保存为本地 HTML 文件（证据存档，不下载视频媒体）">存档页面</a>'
+      +(d.ytdlp?'<button class="btn btn-quiet" data-vdl="'+esc(v.id)+'" style="margin-left:6px" title="用捆绑的 yt-dlp 把还在线的视频本体抓成本地文件（登记 sha256；检测到 ffmpeg 自动合流，无则保存无声视频流）">下载媒体</button>':'')
       +'<button class="btn btn-quiet" data-vev="'+esc(v.id)+'" style="margin-left:6px">＋ 登记证据</button></div>';
     $("dBody").innerHTML=h;
   }).catch(function(e){toast("详情读取失败："+e.message,true);});
+}
+function videoMediaDownload(id,btn){
+  btn.disabled=true;btn.textContent=T("下载中…");
+  api("/api/video/media/download",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id})})
+    .then(function(r){
+      if(!r.ok){ btn.disabled=false;btn.textContent=T("下载媒体");toast(r.message||T("下载失败"),true);return; }
+      toast(T("下载任务已开始"));videoMediaPoll();
+    })
+    .catch(function(e){ btn.disabled=false;btn.textContent=T("下载媒体");toast(T("下载失败：")+e.message,true); });
+}
+function videoMediaPoll(){
+  api("/api/video/media/status").then(function(r){
+    if(r.state==="running"){ setTimeout(videoMediaPoll,2000); return; }
+    if(r.state==="done"){ toast(T("媒体已保存：")+(r.file||"")); if(r.videoId)videoShowDetail(r.videoId); }
+    else if(r.state==="error"){ toast(T("下载失败：")+(r.error||""),true); }
+  }).catch(function(){});
 }
 var VDETAIL={};
 var EVVID=null;
@@ -2090,6 +2116,7 @@ document.addEventListener("click",function(e){
   var l=e.target.closest("[data-vlib]"); if(l){ $("q").value=""; S.q=""; MODEQ[S.mode]=""; videoLoad(1); return; }
   var ev=e.target.closest("[data-vev]"); if(ev){ openEv(ev.getAttribute("data-vev")); return; }
   var mi=e.target.closest("[data-vmirror]"); if(mi){ videoMirrorSearch(mi.getAttribute("data-vmirror")); return; }
+  var dl=e.target.closest("[data-vdl]"); if(dl){ videoMediaDownload(dl.getAttribute("data-vdl"), dl); return; }
 });
 
 /* ---------------- wayback ---------------- */
@@ -3087,6 +3114,13 @@ var EN={
  "导入中…":"Importing…",
  "案例导入完成：成功 ":"Case import finished: ok ",
  "，失败 ":", failed ",
+ "下载媒体":"Download media",
+ "下载中…":"Downloading…",
+ "下载任务已开始":"Download started",
+ "媒体已保存：":"Media saved: ",
+ "下载失败：":"Download failed: ",
+ "下载失败":"Download failed",
+ "资产":"Assets",
  "快照哨兵监控":"snapshot sentinels",
  "AI 解析筛选":"AI query parsing",
  "快照对比":"snapshot diff",

@@ -126,7 +126,15 @@ if ($LASTEXITCODE -ne 0) { throw 'app build failed' }
 # ---------- setup ----------
 Write-Host 'Compiling ShiDangSetup.exe ...'
 $setupExe = Join-Path $dist 'ShiDangSetup.exe'
-& dotnet $csc -nologo -target:winexe -langversion:7.3 -optimize+ -out:"$setupExe" @refs -win32icon:"$ico" -resource:"$appExe",app.bin "$src\Setup.cs"
+$ytdlpArgs = @()
+$vendorYtdlp = Join-Path $PSScriptRoot 'vendor\yt-dlp.exe'
+if (Test-Path $vendorYtdlp) {
+  $ytdlpArgs = @("-resource:""$vendorYtdlp"",ytdlp.bin")
+  Write-Host '  bundling vendor\yt-dlp.exe -> ytdlp.bin'
+} else {
+  Write-Host '  WARN: vendor\yt-dlp.exe not found; setup will not bundle yt-dlp (download from https://github.com/yt-dlp/yt-dlp/releases)'
+}
+& dotnet $csc -nologo -target:winexe -langversion:7.3 -optimize+ -out:"$setupExe" @refs -win32icon:"$ico" -resource:"$appExe",app.bin @ytdlpArgs "$src\Setup.cs"
 if ($LASTEXITCODE -ne 0) { throw 'setup build failed' }
 
 $appLen = [math]::Round((Get-Item $appExe).Length / 1KB, 1)

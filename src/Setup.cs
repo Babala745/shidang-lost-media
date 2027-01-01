@@ -22,6 +22,7 @@ namespace ShiDangSetup
         const string AppName = "拾档";
         const string RegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ShiDang";
         const string PayloadRes = "app.bin";
+        const string YtdlpRes = "ytdlp.bin";
 
         static string InstallDir
         {
@@ -131,6 +132,19 @@ namespace ShiDangSetup
             if (progress != null) progress("正在写入程序文件…");
             ReplaceFile(tmp, ExePath);
             try { File.Delete(tmp); } catch { }
+
+            // 捆绑的 yt-dlp（构建时若有 vendor\yt-dlp.exe）：写入安装目录，供「下载媒体」使用
+            using (var ys = Assembly.GetExecutingAssembly().GetManifestResourceStream(YtdlpRes))
+            {
+                if (ys != null)
+                {
+                    if (progress != null) progress("正在写入 yt-dlp…");
+                    var ytmp = Path.Combine(Path.GetTempPath(), "ShiDang_yt_" + Guid.NewGuid().ToString("N") + ".exe");
+                    using (var f = File.Create(ytmp)) ys.CopyTo(f);
+                    ReplaceFile(ytmp, Path.Combine(InstallDir, "yt-dlp.exe"));
+                    try { File.Delete(ytmp); } catch { }
+                }
+            }
 
             File.WriteAllText(Path.Combine(InstallDir, "version.txt"), version, Encoding.UTF8);
             try { File.Copy(Application.ExecutablePath, UninstallPath, true); } catch { }

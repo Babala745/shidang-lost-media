@@ -189,6 +189,37 @@ namespace ShiDang
         public string ErrorCode = "";
     }
 
+    // yt-dlp 定位：安装目录旁（捆绑） > SHIDANG_YTDLP 环境变量。找不到返回 null（前端隐藏下载按钮）
+    internal static class YtDlp
+    {
+        public static string Resolve()
+        {
+            try
+            {
+                var beside = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "yt-dlp.exe");
+                if (File.Exists(beside)) return beside;
+                var env = Environment.GetEnvironmentVariable("SHIDANG_YTDLP");
+                if (!string.IsNullOrEmpty(env) && File.Exists(env)) return env;
+            }
+            catch { }
+            return null;
+        }
+
+        // ffmpeg 定位：安装目录旁 > SHIDANG_FFMPEG。没有则下载无声视频流（证据注释里如实说明）
+        public static string ResolveFfmpeg()
+        {
+            try
+            {
+                var beside = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe");
+                if (File.Exists(beside)) return beside;
+                var env = Environment.GetEnvironmentVariable("SHIDANG_FFMPEG");
+                if (!string.IsNullOrEmpty(env) && File.Exists(env)) return env;
+            }
+            catch { }
+            return null;
+        }
+    }
+
     internal sealed class VideoEvidenceRec
     {
         public string Id = "";
@@ -1086,6 +1117,136 @@ namespace ShiDang
             catch (Exception ex) { SendJson(ctx, new { ok = false, message = ex.Message }, 500); }
         }
 
+        // ---- 媒体下载（捆绑 yt-dlp）----
+        // 用户主动点击：把还在线的视频本体抓成本地文件——页面壳/缩略图不是内容本身，
+        // 视频消失后，本地文件 + sha256 才是最强的存在证明。文件落 <data>/media/<videoId>.<ext>，
+        // 登记 Asset（sha256/fileSize）+ media_saved 证据；单任务串行，完成状态走 /api/video/media/status 轮询
+        sealed class MediaJob
+        {
+            public string VideoId = "", State = "running", Error = "", File = "", Sha256 = "";
+            public long Size;
+        }
+        static readonly object _mediaGate = new object();
+        static MediaJob _mediaJob;
+
+        void HandleVideoMediaDownload(HttpListenerContext ctx)
+        {
+            var d = Json.Obj(Body(ctx)) ?? new Dictionary<string, object>();
+            var id = Json.S(d, "id").Trim();
+            var store = VideoDb();
+            if (!store.Ready) { SendJson(ctx, new { ok = false, message = "视频库不可用" }, 500); return; }
+            var v = store.Load(id);
+            if (v == null) { SendJson(ctx, new { ok = false, message = "未找到该视频" }, 404); return; }
+            var exe = YtDlp.Resolve();
+            if (exe == null) { SendJson(ctx, new { ok = false, message = "未找到 yt-dlp.exe（安装目录缺失且未设置 SHIDANG_YTDLP）" }, 400); return; }
+            lock (_mediaGate)
+            {
+                if (_mediaJob != null && _mediaJob.State == "running")
+                {
+                    SendJson(ctx, new { ok = false, message = "已有下载任务进行中，请稍候" }, 409);
+                    return;
+                }
+                _mediaJob = new MediaJob { VideoId = id };
+            }
+            var mediaDir = Path.Combine(_dataDir, "media");
+            var snapshot = v;
+            Task.Run(() => RunMediaDownload(exe, mediaDir, snapshot));
+            SendJson(ctx, new { ok = true, state = "running", videoId = id });
+        }
+
+        void RunMediaDownload(string exe, string mediaDir, VideoRec v)
+        {
+            MediaJob job;
+            lock (_mediaGate) { job = _mediaJob; }
+            try
+            {
+                Directory.CreateDirectory(mediaDir);
+                var tpl = Path.Combine(mediaDir, v.Id + ".%(ext)s");
+                // DASH 站点（B站等）无 ffmpeg 无法合流：有 ffmpeg 取音视频全量合 mp4；
+                // 没有则退而取单文件/无声视频流——保存能力不因缺 ffmpeg 归零，但证据注释如实说明
+                var ffmpeg = YtDlp.ResolveFfmpeg();
+                string fmtArgs;
+                if (ffmpeg != null)
+                    fmtArgs = "-f \"bv*+ba/b\" --merge-output-format mp4 --ffmpeg-location \"" + ffmpeg + "\"";
+                else
+                    fmtArgs = "-f \"b/bv*[ext=mp4]/bv*\"";
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = exe,
+                    Arguments = "--no-playlist " + fmtArgs + " --socket-timeout 30 -o \"" + tpl + "\" " + v.CanonicalUrl,
+                    UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true
+                };
+                using (var p = System.Diagnostics.Process.Start(psi))
+                {
+                    var so = p.StandardOutput.ReadToEndAsync();
+                    var se = p.StandardError.ReadToEndAsync();
+                    if (!p.WaitForExit(600000)) { try { p.Kill(); } catch { } throw new Exception("下载超时（10 分钟）"); }
+                    if (p.ExitCode != 0) throw new Exception("yt-dlp 退出码 " + p.ExitCode + "：" + se.Result.Trim());
+                }
+                var files = Directory.GetFiles(mediaDir, v.Id + ".*");
+                if (files.Length == 0) throw new Exception("yt-dlp 未产出文件");
+                Array.Sort(files, (a, b) => new FileInfo(b).Length.CompareTo(new FileInfo(a).Length));
+                var file = files[0];
+                var fi = new FileInfo(file);
+                string sha;
+                using (var fs = File.OpenRead(file))
+                using (var h = System.Security.Cryptography.SHA256.Create())
+                    sha = BitConverter.ToString(h.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
+                job.File = file; job.Size = fi.Length; job.Sha256 = sha;
+
+                var mediaNote = "媒体文件已保存：" + Path.GetFileName(file) + "（" + fi.Length + " 字节，sha256 " + sha.Substring(0, 16) + "…，用户主动下载，yt-dlp）"
+                    + (ffmpeg != null ? "" : "；本机无 ffmpeg，DASH 流未能合流——可能为无声视频流，装 ffmpeg.exe 到安装目录后重下可保全量");
+                var store = VideoDb();
+                if (!store.HasAsset(v.Id, "Media", v.CanonicalUrl))
+                {
+                    store.AddAsset(new VideoAssetRec
+                    {
+                        VideoId = v.Id, AssetType = "Media", OriginalUrl = v.CanonicalUrl, FilePath = file,
+                        MimeType = file.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) ? "video/mp4" : "video/webm",
+                        FileSize = fi.Length, SHA256 = sha, SourceType = "platform",
+                        AcquisitionMethod = "yt-dlp", AcquiredAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                        PermissionStatus = "UserRequested"
+                    });
+                }
+                if (!store.HasEvidence(v.Id, "media_saved", "media:" + sha))
+                {
+                    store.AddEvidence(new VideoEvidenceRec
+                    {
+                        VideoId = v.Id, EvidenceType = "media_saved", SourceUrl = "media:" + sha, SourcePlatform = "yt-dlp",
+                        CapturedAt = "", Notes = mediaNote, Reliability = "local_copy"
+                    });
+                }
+                lock (_mediaGate) job.State = "done";
+            }
+            catch (Exception ex)
+            {
+                job.Error = ex.Message;
+                Log.Warn("媒体下载失败（" + v.Id + "）：" + ex.Message);
+                lock (_mediaGate) job.State = "error";
+            }
+        }
+
+        // GET /api/video/media/status：当前媒体下载任务状态（idle/running/done/error）
+        void HandleVideoMediaStatus(HttpListenerContext ctx)
+        {
+            lock (_mediaGate)
+            {
+                var j = _mediaJob;
+                if (j == null) { SendJson(ctx, new { ok = true, state = "idle" }); return; }
+                SendJson(ctx, new
+                {
+                    ok = true,
+                    state = j.State,
+                    videoId = j.VideoId,
+                    file = j.File.Length > 0 ? Path.GetFileName(j.File) : (string)null,
+                    size = j.Size,
+                    sha256 = j.Sha256.Length > 0 ? j.Sha256 : (string)null,
+                    error = j.Error.Length > 0 ? j.Error : (string)null
+                });
+            }
+        }
+
         // 搜索公开可搜的 Provider（目前：Internet Archive 馆藏视频）
         async Task HandleVideoSearch(HttpListenerContext ctx)
         {
@@ -1194,7 +1355,8 @@ namespace ShiDang
                 video = VideoJson(v),
                 availability = store.AvailabilityHistory(v.Id).Select(AvailabilityJson).ToList(),
                 evidence = store.EvidenceList(v.Id).Select(EvidenceJson).ToList(),
-                assets = store.Assets(v.Id).Select(AssetJson).ToList()
+                assets = store.Assets(v.Id).Select(AssetJson).ToList(),
+                ytdlp = YtDlp.Resolve() != null
             });
         }
 
@@ -1604,6 +1766,9 @@ namespace ShiDang
                                 okCases = false;
                 }
                 check("notable cases valid", okCases && caseIds.Count == cases.Count && NotableCase.Find(cases[0].Id) != null);
+                // yt-dlp 定位安全（缺失时返回 null，不抛异常）
+                var ytdlp = YtDlp.Resolve();
+                check("ytdlp resolve safe", ytdlp == null || File.Exists(ytdlp));
             }
             catch (Exception ex)
             {
