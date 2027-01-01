@@ -2824,7 +2824,7 @@ namespace ShiDang
     }
 
     // ---------------------------------------------------------------- server
-    internal class Server
+    internal partial class Server
     {
         readonly AppConfig _cfg;
         readonly ConfigStore _store;
@@ -2963,7 +2963,8 @@ namespace ShiDang
         static readonly string[] WriteOnlyPaths = new[]
         {
             "/api/clear", "/api/shutdown", "/api/open-data", "/api/update/install",
-            "/api/favorite", "/api/click", "/api/test-ai", "/api/models", "/api/watch/save"
+            "/api/favorite", "/api/click", "/api/test-ai", "/api/models", "/api/watch/save",
+            "/api/video/import", "/api/video/check"
         };
 
         bool AllowApi(HttpListenerContext ctx, string path)
@@ -2981,7 +2982,8 @@ namespace ShiDang
                     || path == "/api/wayback/plan"
                     || path == "/api/snapshot"
                     || path == "/api/config" || path == "/api/watch" || path == "/api/cases" || path == "/api/library"
-                    || path == "/api/expand" || path == "/api/meta")
+                    || path == "/api/expand" || path == "/api/meta"
+                    || path == "/api/video/providers" || path == "/api/video/list" || path == "/api/video/detail")
                 {
                     var site = ctx.Request.Headers["Sec-Fetch-Site"];
                     if (!string.IsNullOrEmpty(site) &&
@@ -3057,6 +3059,11 @@ namespace ShiDang
             switch (path)
             {
                 case "/api/meta": HandleMeta(ctx); break;
+                case "/api/video/providers": HandleVideoProviders(ctx); break;
+                case "/api/video/list": HandleVideoList(ctx); break;
+                case "/api/video/detail": HandleVideoDetail(ctx); break;
+                case "/api/video/import": await HandleVideoImport(ctx).ConfigureAwait(false); break;
+                case "/api/video/check": await HandleVideoCheck(ctx).ConfigureAwait(false); break;
                 case "/api/search": await HandleSearch(ctx).ConfigureAwait(false); break;
                 case "/api/item": await HandleItem(ctx).ConfigureAwait(false); break;
                 case "/api/related": await HandleRelated(ctx).ConfigureAwait(false); break;

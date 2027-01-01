@@ -120,7 +120,7 @@ Start-Sleep -Milliseconds 400
 # ---------- app ----------
 Write-Host 'Compiling ShiDang.exe ...'
 $appExe = Join-Path $dist 'ShiDang.exe'
-& dotnet $csc -nologo -target:winexe -langversion:7.3 -optimize+ -out:"$appExe" @refs -win32icon:"$ico" -resource:"$src\ui.html",ShiDang.ui.html "$src\IASearch.cs"
+& dotnet $csc -nologo -target:winexe -langversion:7.3 -optimize+ -out:"$appExe" @refs -win32icon:"$ico" -resource:"$src\ui.html",ShiDang.ui.html "$src\IASearch.cs" "$src\VideoArch.cs"
 if ($LASTEXITCODE -ne 0) { throw 'app build failed' }
 
 # ---------- setup ----------

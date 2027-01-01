@@ -500,6 +500,7 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
   <nav class="tabs" id="modeTabs" role="tablist">
     <button role="tab" data-mode="wayback" aria-selected="true">网页回溯</button>
     <button role="tab" data-mode="archive" aria-selected="false">档案检索</button>
+    <button role="tab" data-mode="video" aria-selected="false">视频考古</button>
   </nav>
   <div class="title-right">
     <button class="btn btn-quiet" id="caseBtn" style="height:26px">线索板 <span id="caseCount" style="font:10.5px var(--mono);color:var(--faint)">0</span></button>
@@ -654,6 +655,13 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
     <input class="fin" id="wbXkw" placeholder="URL 排除…" style="width:92px" title="URL 中要排除的关键词">
     <label class="chk" title="只显示摘要（digest）跟上一条不同的快照，即页面确实变过的版本"><input type="checkbox" id="wbChanged"> 只看有变化</label>
     <label class="chk"><input type="checkbox" id="wbRev" checked> 最新优先</label>
+  </div>
+
+  <div class="tb-row tb-filters" id="videoBar" style="display:none">
+    <span class="lbl">视频考古</span>
+    <button class="btn" id="videoImport" title="粘贴视频链接（YouTube / B站 / Vimeo 等），读取公开元数据并入库">导入链接…</button>
+    <button class="btn btn-quiet" id="videoRefresh" title="重新读取本地视频库">刷新库</button>
+    <span class="lbl" id="videoHint" style="color:var(--faint)">粘贴链接到地址栏回车可快速导入；输入关键词回车则筛选本地视频库</span>
   </div>
 
   <div class="adv open" id="adv">
@@ -1425,6 +1433,7 @@ document.addEventListener("click",function(e){
 function state(title,body){
   showTable(false);
   if($("wbView"))$("wbView").style.display="none";
+  if($("videoView"))$("videoView").style.display="none";
   $("state").innerHTML='<h3>'+esc(title)+'</h3><p>'+body+'</p>';
 }
 
@@ -1624,6 +1633,7 @@ var MODEQ={archive:"",wayback:""};
 function run(mode,keepPage){
   S.q=($("q").value||"").trim();MODEQ[S.mode]=S.q;
   if(!keepPage)S.page=1;
+  if(S.mode==="video"){runVideo();return;}
   var mm=S.q.match(/^(?:https?:\/\/)?(?:web\.)?archive\.org\/details\/([^\/?#\s]+)/i);
   if(mm&&S.mode!=="wayback"){S.q=decodeURIComponent(mm[1]);$("q").value=S.q;MODEQ[S.mode]=S.q;loadDetail({id:S.q,title:S.q});return;}
   if(S.mode==="wayback"){runWb();return;}
@@ -1716,6 +1726,125 @@ function renderAiSources(){
   });
   foot.innerHTML=h+'</ol></div>';
 }
+
+/* ---------------- 视频考古 ---------------- */
+function videoPlatformLabel(p){
+  var m={youtube:"YouTube",vimeo:"Vimeo",bilibili:"B站",douyin:"抖音",kuaishou:"快手",ixigua:"西瓜",tencentvideo:"腾讯视频",youku:"优酷",iqiyi:"爱奇艺",web:"网页"};
+  return m[p]||p||"";
+}
+function videoStatusLabel(st){
+  var m={Available:"可用",Private:"私密/受限",Deleted:"已删除",RegionBlocked:"地区限制",LoginRequired:"需要登录",AgeRestricted:"年龄限制",CopyrightBlocked:"版权下架",TemporarilyUnavailable:"暂时不可用",Unknown:"未知"};
+  return m[st]||st||"未检查";
+}
+function videoStatusClass(st){
+  if(st==="Available")return "ok";
+  if(st==="Deleted"||st==="CopyrightBlocked")return "bad";
+  if(st==="Private"||st==="RegionBlocked"||st==="LoginRequired"||st==="AgeRestricted")return "rd";
+  return "neutral";
+}
+function runVideo(){
+  S.q=($("q").value||"").trim(); MODEQ[S.mode]=S.q;
+  if(S.q && /^https?:\/\//i.test(S.q)){ videoImportUrl(S.q); return; }
+  videoLoad(1);
+}
+function videoLoad(page){
+  var vv=$("videoView"); if(!vv)return;
+  setStatus('<span class="dot"></span>视频库读取中…');
+  api("/api/video/list?"+qs({q:S.q,page:page||1,pageSize:20})).then(function(d){
+    renderVideoList(d);
+  }).catch(function(e){
+    setStatus('<span class="dot off"></span>视频库读取失败');
+    $("notice").innerHTML="⚠ "+esc(e.message);
+  });
+}
+function renderVideoList(d){
+  var items=(d&&d.items)||[];
+  var vv=$("videoView"); if(!vv)return;
+  if($("grid"))$("grid").style.display="none";
+  if($("state"))$("state").style.display="none";
+  if($("pager"))$("pager").style.display="none";
+  if(!items.length){
+    vv.style.display="";
+    vv.innerHTML='<div class="state"><h3>视频库为空</h3><p>粘贴一个视频链接（YouTube / B站 / Vimeo 等）点「导入链接」，或在搜索框输入关键词筛选本地视频库。</p></div>';
+    $("countChip").textContent="0";
+    setStatus('<span class="dot"></span>视频库 · 0 条');
+    return;
+  }
+  var rows=items.map(function(v){
+    var st=v.status||"Unknown";
+    return '<tr>'
+      +'<td class="c-main"><div class="r-title"><a href="'+esc(v.canonicalUrl)+'" target="_blank" rel="noopener">'+esc(v.title||v.platformVideoId||v.canonicalUrl)+'</a></div>'
+      +'<div class="r-sub">'+esc(v.creatorName||"")+(v.publishedAt?(' · '+esc(v.publishedAt)):"")+(v.durationSeconds?(' · '+v.durationSeconds+' 秒'):"")+'</div></td>'
+      +'<td class="c-type">'+esc(videoPlatformLabel(v.platform))+'</td>'
+      +'<td class="c-lang"><span class="st '+videoStatusClass(st)+'">'+esc(videoStatusLabel(st))+'</span></td>'
+      +'<td class="c-act" style="text-align:right;white-space:nowrap">'
+      +'<button class="act" data-vdetail="'+esc(v.id)+'">详情</button>'
+      +'<button class="act" data-vcheck="'+esc(v.id)+'">检查</button>'
+      +'<a class="act" href="'+esc(v.canonicalUrl)+'" target="_blank" rel="noopener">打开</a></td></tr>';
+  }).join("");
+  vv.innerHTML='<table class="grid"><thead><tr><th>标题</th><th style="width:86px">平台</th><th style="width:104px">状态</th><th style="text-align:right;width:180px">操作</th></tr></thead><tbody>'+rows+'</tbody></table>';
+  vv.style.display="";
+  $("countChip").textContent=(d.total||items.length)+" 条";
+  setStatus('<span class="dot"></span>视频库 · '+(d.total||items.length)+' 条');
+}
+function videoShowDetail(id){
+  api("/api/video/detail?id="+encodeURIComponent(id)).then(function(d){
+    if(!d||!d.ok)return;
+    var v=d.video;
+    D.item={id:v.id,title:v.title||v.id,url:v.canonicalUrl};
+    showDetail();
+    $("dId").textContent=v.id;
+    var h='<div class="dtitle">'+esc(v.title||v.platformVideoId||v.canonicalUrl)+'</div>';
+    var kv=[];
+    if(v.platform)kv.push(["平台",videoPlatformLabel(v.platform)]);
+    if(v.creatorName)kv.push(["作者",v.creatorName]);
+    if(v.publishedAt)kv.push(["发布时间",v.publishedAt]);
+    if(v.durationSeconds)kv.push(["时长",v.durationSeconds+" 秒"]);
+    if(v.status)kv.push(["状态",videoStatusLabel(v.status)+(v.lastCheckedAt?(" · "+v.lastCheckedAt):"")]);
+    if(kv.length)h+='<div class="kv2">'+kv.map(function(p){return '<span>'+esc(p[0])+'</span><b>'+esc(p[1])+'</b>';}).join("")+'</div>';
+    if(v.description)h+='<div class="dsec">简介</div><div style="color:var(--ink2);font-size:11.5px;line-height:1.7;max-height:140px;overflow:auto">'+esc(v.description)+'</div>';
+    var ev=d.evidence||[];
+    if(ev.length){
+      h+='<div class="dsec">证据 · '+ev.length+'</div><div style="font-size:11px;line-height:1.8">'
+        +ev.slice(0,12).map(function(e){return '<div class="mono">'+esc(e.capturedAt)+' · '+esc(e.evidenceType)+' · '+esc(e.notes)+'</div>';}).join("")+'</div>';
+    }
+    $("dBody").innerHTML=h;
+  }).catch(function(e){toast("详情读取失败："+e.message,true);});
+}
+function videoCheck(id){
+  toast("正在检查状态…");
+  api("/api/video/check",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:id})})
+    .then(function(d){
+      if(d&&d.ok){ toast("状态："+videoStatusLabel((d.availability||{}).status||"")); videoLoad(1); videoShowDetail(id); }
+      else toast((d&&d.message)||"检查失败",true);
+    })
+    .catch(function(e){ toast("检查失败："+e.message,true); });
+}
+function videoImportUrl(url){
+  toast("正在导入…");
+  api("/api/video/import",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:url})})
+    .then(function(d){
+      if(d&&d.ok){
+        $("q").value=""; S.q=""; MODEQ[S.mode]="";
+        toast("已导入："+((d.video&&(d.video.title||d.video.platformVideoId))||"视频"));
+        videoLoad(1);
+        if(d.video&&d.video.id) videoShowDetail(d.video.id);
+      } else toast((d&&d.message)||"导入失败",true);
+    })
+    .catch(function(e){ toast("导入失败："+e.message,true); });
+}
+$("videoImport").onclick=function(){
+  var u=($("q").value||"").trim();
+  if(!/^https?:\/\//i.test(u)) u=prompt("粘贴视频链接（YouTube / B站 / Vimeo 等）","");
+  if(u===null)return;
+  u=(u||"").trim(); if(!u)return;
+  videoImportUrl(u);
+};
+$("videoRefresh").onclick=function(){ videoLoad(1); };
+document.addEventListener("click",function(e){
+  var b=e.target.closest("[data-vdetail]"); if(b){ videoShowDetail(b.getAttribute("data-vdetail")); return; }
+  var c=e.target.closest("[data-vcheck]"); if(c){ videoCheck(c.getAttribute("data-vcheck")); return; }
+});
 
 /* ---------------- wayback ---------------- */
 var WT={200:"正常",301:"永久跳转",302:"临时跳转",404:"不存在",403:"禁止",503:"不可用"};
@@ -2158,26 +2287,29 @@ function setMode(m){
   Array.prototype.forEach.call($("modeTabs").children,function(b){b.setAttribute("aria-selected",b.dataset.mode===m?"true":"false");});
   $("archiveBar").style.display=m==="archive"?"":"none";
   $("waybackBar").style.display=m==="wayback"?"":"none";
-  $("waybackMore").style.display="";
+  $("waybackMore").style.display=m==="wayback"?"":"none";
+  if($("videoBar"))$("videoBar").style.display=m==="video"?"":"none";
   $("wbMore").textContent="收起筛选 ▴";
   $("btnAi").style.display=m==="archive"?"":"none";
   $("btnFilters").style.display=m==="archive"?"":"none";
   if(m==="archive")$("adv").classList.add("open"); else $("adv").classList.remove("open");
-  $("btnSearch").textContent=m==="wayback"?"查询":"检索";
+  $("btnSearch").textContent=m==="wayback"?"查询":(m==="video"?"找视频":"检索");
   $("side").classList.remove("hidden");
+  if(m==="video")$("side").classList.add("hidden");
   if(m==="wayback")$("side").innerHTML="";
   else if($("side").querySelector(".thumbs"))$("side").innerHTML="";
-  if(m==="wayback")hideDetail();
-  $("q").placeholder=m==="wayback"?T("网址 / 域名，或关键词（按主题找站），例如 example.com、音乐"):T("输入中文关键词，例如：民国 画报 / 上海 电影院");
+  if(m==="wayback"||m==="video")hideDetail();
+  $("q").placeholder=m==="wayback"?T("网址 / 域名，或关键词（按主题找站），例如 example.com、音乐"):(m==="video"?T("输入视频关键词筛选本地视频库，或粘贴 YouTube / B站 / Vimeo 链接导入"):T("输入中文关键词，例如：民国 画报 / 上海 电影院"));
   $("notice").innerHTML="";$("aiPane").innerHTML="";$("countChip").textContent="";
   $("tablewrap").innerHTML='<div class="state" id="state"><h3>等待检索</h3><p>'+
-    (m==="wayback"?"输入域名或网址，查询它在 Wayback 中的历史快照。":"输入关键词，检索 archive.org 的元数据与 OCR 全文。")+'</p></div>'
+    (m==="wayback"?"输入域名或网址，查询它在 Wayback 中的历史快照。":(m==="video"?"粘贴视频链接点「导入链接」，或在搜索框输入关键词筛选本地视频库。":"输入关键词，检索 archive.org 的元数据与 OCR 全文。"))+'</p></div>'
     +'<table class="grid" id="grid" style="display:none"><colgroup><col><col style="width:70px"><col style="width:76px"><col style="width:74px"><col style="width:104px"></colgroup><thead id="thead"></thead><tbody id="tbody"></tbody></table>'
-    +'<div id="wbView" style="display:none"></div>';
+    +'<div id="wbView" style="display:none"></div><div id="videoView" style="display:none"></div>';
   S.loading=false;
   $("pager").style.display="none";
   setStatus('<span class="dot"></span>就绪');
   S.page=1;
+  if(m==="video")videoLoad(1);
 }
 $("modeTabs").addEventListener("click",function(e){
   var b=e.target.closest("button[data-mode]");if(!b)return;

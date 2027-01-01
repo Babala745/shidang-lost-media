@@ -1,0 +1,884 @@
+// 拾档 · 视频考古子系统（批次 1）
+//  - SQLite 视频库（系统 winsqlite3.dll，零第三方依赖）：Videos / VideoAvailability / Assets / Evidence
+//  - 链接导入（YouTube / Vimeo / Bilibili 公开 oEmbed/接口，其余平台仅记录 URL）
+//  - 可用性检查（保守分级：只把明确的接口信号当作删除/私密证据）
+//  - /api/video/* 端点
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace ShiDang
+{
+    internal sealed class SqliteDb : IDisposable
+    {
+        const string DLL = "winsqlite3.dll";
+        const int SQLITE_OK = 0, SQLITE_ROW = 100, SQLITE_DONE = 101;
+        const int OPEN_READWRITE = 2, OPEN_CREATE = 4, OPEN_FULLMUTEX = 0x10000;
+
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_open_v2(byte[] filename, out IntPtr db, int flags, IntPtr vfs);
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_close(IntPtr db);
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_exec(IntPtr db, byte[] sql, IntPtr cb, IntPtr arg, out IntPtr err);
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)] static extern IntPtr sqlite3_errmsg(IntPtr db);
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_prepare_v2(IntPtr db, byte[] sql, int nByte, out IntPtr stmt, IntPtr tail);
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_step(IntPtr stmt);
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_finalize(IntPtr stmt);
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_bind_text(IntPtr stmt, int idx, byte[] val, int n, IntPtr destructor);
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_bind_null(IntPtr stmt, int idx);
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)] static extern IntPtr sqlite3_column_text(IntPtr stmt, int col);
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_column_bytes(IntPtr stmt, int col);
+        [DllImport(DLL, CallingConvention = CallingConvention.Cdecl)] static extern int sqlite3_column_count(IntPtr stmt);
+
+        static readonly IntPtr Transient = new IntPtr(-1);
+
+        IntPtr _db;
+        readonly object _gate = new object();
+
+        public SqliteDb(string path)
+        {
+            IntPtr db;
+            int rc = sqlite3_open_v2(Nz(path), out db, OPEN_READWRITE | OPEN_CREATE | OPEN_FULLMUTEX, IntPtr.Zero);
+            if (rc != SQLITE_OK)
+            {
+                if (db != IntPtr.Zero) { try { sqlite3_close(db); } catch { } }
+                throw new InvalidOperationException("sqlite3_open_v2 rc=" + rc);
+            }
+            _db = db;
+        }
+
+        static byte[] Nz(string s)
+        {
+            var b = Encoding.UTF8.GetBytes(s ?? "");
+            var z = new byte[b.Length + 1];
+            Buffer.BlockCopy(b, 0, z, 0, b.Length);
+            return z;
+        }
+
+        string ErrMsg()
+        {
+            try { return Marshal.PtrToStringAnsi(sqlite3_errmsg(_db)); } catch { return ""; }
+        }
+
+        IntPtr Prepare(string sql)
+        {
+            IntPtr stmt;
+            int rc = sqlite3_prepare_v2(_db, Nz(sql), -1, out stmt, IntPtr.Zero);
+            if (rc != SQLITE_OK) throw new InvalidOperationException("sqlite3_prepare_v2 rc=" + rc + " " + ErrMsg());
+            return stmt;
+        }
+
+        void Bind(IntPtr stmt, string[] args)
+        {
+            if (args == null) return;
+            for (int i = 0; i < args.Length; i++)
+            {
+                var v = args[i];
+                if (v == null) { sqlite3_bind_null(stmt, i + 1); continue; }
+                int rc = sqlite3_bind_text(stmt, i + 1, Nz(v), -1, Transient);
+                if (rc != SQLITE_OK) throw new InvalidOperationException("sqlite3_bind_text rc=" + rc);
+            }
+        }
+
+        static string ColText(IntPtr stmt, int col)
+        {
+            var p = sqlite3_column_text(stmt, col);
+            if (p == IntPtr.Zero) return "";
+            int n = sqlite3_column_bytes(stmt, col);
+            if (n <= 0) return "";
+            var buf = new byte[n];
+            Marshal.Copy(p, buf, 0, n);
+            return Encoding.UTF8.GetString(buf);
+        }
+
+        public void Exec(string sql, params string[] args)
+        {
+            lock (_gate)
+            {
+                IntPtr stmt = Prepare(sql);
+                try
+                {
+                    Bind(stmt, args);
+                    int rc = sqlite3_step(stmt);
+                    if (rc != SQLITE_DONE && rc != SQLITE_ROW) throw new InvalidOperationException("sqlite3_step rc=" + rc + " " + ErrMsg());
+                }
+                finally { sqlite3_finalize(stmt); }
+            }
+        }
+
+        public List<string[]> Query(string sql, params string[] args)
+        {
+            lock (_gate)
+            {
+                var rows = new List<string[]>();
+                IntPtr stmt = Prepare(sql);
+                try
+                {
+                    Bind(stmt, args);
+                    while (true)
+                    {
+                        int rc = sqlite3_step(stmt);
+                        if (rc == SQLITE_DONE) break;
+                        if (rc != SQLITE_ROW) throw new InvalidOperationException("sqlite3_step rc=" + rc + " " + ErrMsg());
+                        int n = sqlite3_column_count(stmt);
+                        var row = new string[n];
+                        for (int i = 0; i < n; i++) row[i] = ColText(stmt, i);
+                        rows.Add(row);
+                    }
+                }
+                finally { sqlite3_finalize(stmt); }
+                return rows;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                if (_db != IntPtr.Zero)
+                {
+                    try { sqlite3_close(_db); } catch { }
+                    _db = IntPtr.Zero;
+                }
+            }
+        }
+    }
+
+    internal sealed class VideoRec
+    {
+        public string Id = "";
+        public string Platform = "";
+        public string PlatformVideoId = "";
+        public string CanonicalUrl = "";
+        public string Title = "";
+        public string Description = "";
+        public string CreatorName = "";
+        public string CreatorId = "";
+        public string PublishedAt = "";
+        public int DurationSeconds;
+        public string Language = "";
+        public string Category = "";
+        public string CreatedAt = "";
+        public string UpdatedAt = "";
+        // 关联信息
+        public string Status = "";
+        public string LastCheckedAt = "";
+        public string LastErrorCode = "";
+        public int EvidenceCount;
+        public int AssetCount;
+        public string ThumbnailUrl = "";
+    }
+
+    internal sealed class VideoAvailabilityRec
+    {
+        public string Id = "";
+        public string VideoId = "";
+        public string Status = "";
+        public string CheckedAt = "";
+        public string CheckMethod = "";
+        public string Region = "";
+        public string EvidenceId = "";
+        public string ErrorCode = "";
+    }
+
+    internal sealed class VideoEvidenceRec
+    {
+        public string Id = "";
+        public string VideoId = "";
+        public string EvidenceType = "";
+        public string SourceUrl = "";
+        public string SourcePlatform = "";
+        public string CapturedAt = "";
+        public string ObservedAt = "";
+        public string ContentHash = "";
+        public string Notes = "";
+        public string Reliability = "";
+    }
+
+    internal sealed class VideoAssetRec
+    {
+        public string Id = "";
+        public string VideoId = "";
+        public string AssetType = "";
+        public string FilePath = "";
+        public string OriginalUrl = "";
+        public string MimeType = "";
+        public long FileSize;
+        public string SHA256 = "";
+        public string SourceType = "";
+        public string LicenseInfo = "";
+        public string AcquisitionMethod = "";
+        public string AcquiredAt = "";
+        public string PermissionStatus = "";
+    }
+
+    internal sealed class VideoStore
+    {
+        public readonly bool Ready;
+        public readonly string LastError;
+        readonly SqliteDb _db;
+        readonly object _gate = new object();
+
+        public VideoStore(string dataDir)
+        {
+            try
+            {
+                var dir = Path.Combine(dataDir, "video");
+                Directory.CreateDirectory(dir);
+                _db = new SqliteDb(Path.Combine(dir, "shidang.db"));
+                InitSchema();
+                Ready = true;
+            }
+            catch (Exception ex)
+            {
+                LastError = ex.Message;
+                Ready = false;
+                Log.Warn("视频考古库不可用：" + ex.Message);
+            }
+        }
+
+        static string Now() { return DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"); }
+
+        void InitSchema()
+        {
+            _db.Exec(@"CREATE TABLE IF NOT EXISTS Videos(
+                Id TEXT PRIMARY KEY,
+                Platform TEXT NOT NULL,
+                PlatformVideoId TEXT,
+                CanonicalUrl TEXT NOT NULL,
+                Title TEXT, Description TEXT, CreatorName TEXT, CreatorId TEXT,
+                PublishedAt TEXT, DurationSeconds INTEGER, Language TEXT, Category TEXT,
+                CreatedAt TEXT NOT NULL, UpdatedAt TEXT NOT NULL)");
+            _db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS ix_videos_pid ON Videos(Platform, PlatformVideoId)");
+            _db.Exec(@"CREATE TABLE IF NOT EXISTS VideoAvailability(
+                Id TEXT PRIMARY KEY, VideoId TEXT NOT NULL, Status TEXT NOT NULL, CheckedAt TEXT NOT NULL,
+                CheckMethod TEXT, Region TEXT, EvidenceId TEXT, ErrorCode TEXT)");
+            _db.Exec(@"CREATE TABLE IF NOT EXISTS Assets(
+                Id TEXT PRIMARY KEY, VideoId TEXT NOT NULL, AssetType TEXT NOT NULL, FilePath TEXT, OriginalUrl TEXT,
+                MimeType TEXT, FileSize INTEGER, SHA256 TEXT, SourceType TEXT, LicenseInfo TEXT,
+                AcquisitionMethod TEXT, AcquiredAt TEXT, PermissionStatus TEXT)");
+            _db.Exec(@"CREATE TABLE IF NOT EXISTS Evidence(
+                Id TEXT PRIMARY KEY, VideoId TEXT NOT NULL, EvidenceType TEXT NOT NULL, SourceUrl TEXT,
+                SourcePlatform TEXT, CapturedAt TEXT NOT NULL, ObservedAt TEXT, ContentHash TEXT, Notes TEXT, Reliability TEXT)");
+        }
+
+        public VideoRec Load(string id)
+        {
+            if (!Ready || string.IsNullOrEmpty(id)) return null;
+            var rows = _db.Query("SELECT Id,Platform,PlatformVideoId,CanonicalUrl,Title,Description,CreatorName,CreatorId,PublishedAt,DurationSeconds,Language,Category,CreatedAt,UpdatedAt FROM Videos WHERE Id=?", id);
+            if (rows.Count == 0) return null;
+            return FromRow(rows[0]);
+        }
+
+        VideoRec FromRow(string[] r)
+        {
+            var v = new VideoRec
+            {
+                Id = r[0], Platform = r[1], PlatformVideoId = r[2], CanonicalUrl = r[3],
+                Title = r[4], Description = r[5], CreatorName = r[6], CreatorId = r[7],
+                PublishedAt = r[8], Language = r[10], Category = r[11], CreatedAt = r[12], UpdatedAt = r[13]
+            };
+            int ds;
+            if (int.TryParse(r[9], out ds)) v.DurationSeconds = ds;
+            // 最新状态
+            var st = _db.Query("SELECT Status,CheckedAt,ErrorCode FROM VideoAvailability WHERE VideoId=? ORDER BY CheckedAt DESC, rowid DESC LIMIT 1", v.Id);
+            if (st.Count > 0) { v.Status = st[0][0]; v.LastCheckedAt = st[0][1]; v.LastErrorCode = st[0][2]; }
+            var ec = _db.Query("SELECT COUNT(*) FROM Evidence WHERE VideoId=?", v.Id);
+            if (ec.Count > 0) int.TryParse(ec[0][0], out v.EvidenceCount);
+            var ac = _db.Query("SELECT COUNT(*) FROM Assets WHERE VideoId=?", v.Id);
+            if (ac.Count > 0) int.TryParse(ac[0][0], out v.AssetCount);
+            var th = _db.Query("SELECT OriginalUrl FROM Assets WHERE VideoId=? AND AssetType='Thumbnail' ORDER BY rowid DESC LIMIT 1", v.Id);
+            if (th.Count > 0) v.ThumbnailUrl = th[0][0];
+            return v;
+        }
+
+        public VideoRec FindByPlatform(string platform, string platformVideoId)
+        {
+            if (!Ready || string.IsNullOrEmpty(platformVideoId)) return null;
+            var rows = _db.Query("SELECT Id FROM Videos WHERE Platform=? AND PlatformVideoId=? LIMIT 1", platform ?? "", platformVideoId);
+            if (rows.Count == 0) return null;
+            return Load(rows[0][0]);
+        }
+
+        // 新增或合并已有记录（同平台 + 同平台视频ID 去重）
+        public VideoRec Upsert(VideoRec v)
+        {
+            if (!Ready) return null;
+            lock (_gate)
+            {
+                var now = Now();
+                var existing = FindByPlatform(v.Platform, v.PlatformVideoId);
+                if (existing != null)
+                {
+                    if (!string.IsNullOrEmpty(v.Title)) existing.Title = v.Title;
+                    if (!string.IsNullOrEmpty(v.Description)) existing.Description = v.Description;
+                    if (!string.IsNullOrEmpty(v.CreatorName)) existing.CreatorName = v.CreatorName;
+                    if (!string.IsNullOrEmpty(v.CreatorId)) existing.CreatorId = v.CreatorId;
+                    if (!string.IsNullOrEmpty(v.PublishedAt)) existing.PublishedAt = v.PublishedAt;
+                    if (v.DurationSeconds > 0) existing.DurationSeconds = v.DurationSeconds;
+                    if (!string.IsNullOrEmpty(v.CanonicalUrl)) existing.CanonicalUrl = v.CanonicalUrl;
+                    if (!string.IsNullOrEmpty(v.Language)) existing.Language = v.Language;
+                    if (!string.IsNullOrEmpty(v.Category)) existing.Category = v.Category;
+                    _db.Exec("UPDATE Videos SET CanonicalUrl=?,Title=?,Description=?,CreatorName=?,CreatorId=?,PublishedAt=?,DurationSeconds=?,Language=?,Category=?,UpdatedAt=? WHERE Id=?",
+                        existing.CanonicalUrl, existing.Title, existing.Description, existing.CreatorName, existing.CreatorId,
+                        existing.PublishedAt, existing.DurationSeconds.ToString(CultureInfo.InvariantCulture),
+                        existing.Language, existing.Category, now, existing.Id);
+                    return Load(existing.Id);
+                }
+                if (string.IsNullOrEmpty(v.Id)) v.Id = Guid.NewGuid().ToString("N");
+                v.CreatedAt = now; v.UpdatedAt = now;
+                _db.Exec("INSERT INTO Videos(Id,Platform,PlatformVideoId,CanonicalUrl,Title,Description,CreatorName,CreatorId,PublishedAt,DurationSeconds,Language,Category,CreatedAt,UpdatedAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    v.Id, v.Platform ?? "", v.PlatformVideoId ?? "", v.CanonicalUrl ?? "", v.Title ?? "", v.Description ?? "",
+                    v.CreatorName ?? "", v.CreatorId ?? "", v.PublishedAt ?? "",
+                    v.DurationSeconds.ToString(CultureInfo.InvariantCulture), v.Language ?? "", v.Category ?? "", now, now);
+                return Load(v.Id);
+            }
+        }
+
+        public List<VideoRec> List(string q, int page, int pageSize, out int total)
+        {
+            total = 0;
+            if (!Ready) return new List<VideoRec>();
+            page = Math.Max(1, page); pageSize = Math.Max(1, Math.Min(100, pageSize));
+            var where = "";
+            var args = new List<string>();
+            if (!string.IsNullOrWhiteSpace(q))
+            {
+                where = " WHERE (Title LIKE ? OR CreatorName LIKE ? OR Description LIKE ? OR CanonicalUrl LIKE ?)";
+                var like = "%" + q.Trim() + "%";
+                args.Add(like); args.Add(like); args.Add(like); args.Add(like);
+            }
+            var c = _db.Query("SELECT COUNT(*) FROM Videos" + where, args.ToArray());
+            if (c.Count > 0) int.TryParse(c[0][0], out total);
+            var sql = "SELECT Id FROM Videos" + where + " ORDER BY UpdatedAt DESC, rowid DESC LIMIT ? OFFSET ?";
+            var a2 = new List<string>(args) { pageSize.ToString(CultureInfo.InvariantCulture), ((page - 1) * pageSize).ToString(CultureInfo.InvariantCulture) };
+            var rows = _db.Query(sql, a2.ToArray());
+            var list = new List<VideoRec>();
+            foreach (var r in rows) { var v = Load(r[0]); if (v != null) list.Add(v); }
+            return list;
+        }
+
+        public VideoAvailabilityRec AddAvailability(string videoId, string status, string checkMethod, string errorCode, string evidenceId)
+        {
+            var rec = new VideoAvailabilityRec
+            {
+                Id = Guid.NewGuid().ToString("N"), VideoId = videoId, Status = status ?? "Unknown",
+                CheckedAt = Now(), CheckMethod = checkMethod ?? "", ErrorCode = errorCode ?? "", EvidenceId = evidenceId ?? ""
+            };
+            if (Ready)
+                _db.Exec("INSERT INTO VideoAvailability(Id,VideoId,Status,CheckedAt,CheckMethod,Region,EvidenceId,ErrorCode) VALUES(?,?,?,?,?,?,?,?)",
+                    rec.Id, rec.VideoId, rec.Status, rec.CheckedAt, rec.CheckMethod, "", rec.EvidenceId, rec.ErrorCode);
+            return rec;
+        }
+
+        public List<VideoAvailabilityRec> AvailabilityHistory(string videoId)
+        {
+            var list = new List<VideoAvailabilityRec>();
+            if (!Ready) return list;
+            var rows = _db.Query("SELECT Id,VideoId,Status,CheckedAt,CheckMethod,Region,EvidenceId,ErrorCode FROM VideoAvailability WHERE VideoId=? ORDER BY rowid DESC LIMIT 50", videoId);
+            foreach (var r in rows)
+                list.Add(new VideoAvailabilityRec { Id = r[0], VideoId = r[1], Status = r[2], CheckedAt = r[3], CheckMethod = r[4], Region = r[5], EvidenceId = r[6], ErrorCode = r[7] });
+            return list;
+        }
+
+        public void AddEvidence(VideoEvidenceRec e)
+        {
+            if (!Ready) return;
+            if (string.IsNullOrEmpty(e.Id)) e.Id = Guid.NewGuid().ToString("N");
+            if (string.IsNullOrEmpty(e.CapturedAt)) e.CapturedAt = Now();
+            e.VideoId = e.VideoId ?? ""; e.EvidenceType = e.EvidenceType ?? ""; e.SourceUrl = e.SourceUrl ?? "";
+            e.SourcePlatform = e.SourcePlatform ?? ""; e.ObservedAt = e.ObservedAt ?? ""; e.ContentHash = e.ContentHash ?? "";
+            e.Notes = e.Notes ?? ""; e.Reliability = e.Reliability ?? "";
+            _db.Exec("INSERT INTO Evidence(Id,VideoId,EvidenceType,SourceUrl,SourcePlatform,CapturedAt,ObservedAt,ContentHash,Notes,Reliability) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                e.Id, e.VideoId, e.EvidenceType, e.SourceUrl, e.SourcePlatform, e.CapturedAt, e.ObservedAt, e.ContentHash, e.Notes, e.Reliability);
+        }
+
+        public List<VideoEvidenceRec> EvidenceList(string videoId)
+        {
+            var list = new List<VideoEvidenceRec>();
+            if (!Ready) return list;
+            var rows = _db.Query("SELECT Id,VideoId,EvidenceType,SourceUrl,SourcePlatform,CapturedAt,ObservedAt,ContentHash,Notes,Reliability FROM Evidence WHERE VideoId=? ORDER BY rowid DESC LIMIT 100", videoId);
+            foreach (var r in rows)
+                list.Add(new VideoEvidenceRec { Id = r[0], VideoId = r[1], EvidenceType = r[2], SourceUrl = r[3], SourcePlatform = r[4], CapturedAt = r[5], ObservedAt = r[6], ContentHash = r[7], Notes = r[8], Reliability = r[9] });
+            return list;
+        }
+
+        public void AddAsset(VideoAssetRec a)
+        {
+            if (!Ready) return;
+            if (string.IsNullOrEmpty(a.Id)) a.Id = Guid.NewGuid().ToString("N");
+            if (string.IsNullOrEmpty(a.AcquiredAt)) a.AcquiredAt = Now();
+            a.VideoId = a.VideoId ?? ""; a.AssetType = a.AssetType ?? ""; a.FilePath = a.FilePath ?? ""; a.OriginalUrl = a.OriginalUrl ?? "";
+            a.MimeType = a.MimeType ?? ""; a.SHA256 = a.SHA256 ?? ""; a.SourceType = a.SourceType ?? "";
+            a.LicenseInfo = a.LicenseInfo ?? ""; a.AcquisitionMethod = a.AcquisitionMethod ?? ""; a.PermissionStatus = a.PermissionStatus ?? "Unknown";
+            _db.Exec("INSERT INTO Assets(Id,VideoId,AssetType,FilePath,OriginalUrl,MimeType,FileSize,SHA256,SourceType,LicenseInfo,AcquisitionMethod,AcquiredAt,PermissionStatus) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                a.Id, a.VideoId, a.AssetType, a.FilePath, a.OriginalUrl, a.MimeType, a.FileSize.ToString(CultureInfo.InvariantCulture),
+                a.SHA256, a.SourceType, a.LicenseInfo, a.AcquisitionMethod, a.AcquiredAt, a.PermissionStatus);
+        }
+
+        public bool HasAsset(string videoId, string assetType, string originalUrl)
+        {
+            if (!Ready) return false;
+            var rows = _db.Query("SELECT COUNT(*) FROM Assets WHERE VideoId=? AND AssetType=? AND OriginalUrl=?", videoId, assetType ?? "", originalUrl ?? "");
+            int n;
+            return rows.Count > 0 && int.TryParse(rows[0][0], out n) && n > 0;
+        }
+
+        public List<VideoAssetRec> Assets(string videoId)
+        {
+            var list = new List<VideoAssetRec>();
+            if (!Ready) return list;
+            var rows = _db.Query("SELECT Id,VideoId,AssetType,FilePath,OriginalUrl,MimeType,FileSize,SHA256,SourceType,LicenseInfo,AcquisitionMethod,AcquiredAt,PermissionStatus FROM Assets WHERE VideoId=? ORDER BY rowid DESC LIMIT 100", videoId);
+            foreach (var r in rows)
+            {
+                long sz; long.TryParse(r[6], out sz);
+                list.Add(new VideoAssetRec { Id = r[0], VideoId = r[1], AssetType = r[2], FilePath = r[3], OriginalUrl = r[4], MimeType = r[5], FileSize = sz, SHA256 = r[7], SourceType = r[8], LicenseInfo = r[9], AcquisitionMethod = r[10], AcquiredAt = r[11], PermissionStatus = r[12] });
+            }
+            return list;
+        }
+    }
+
+    // ---------------- 链接解析 + 元数据 / 状态检查 ----------------
+
+    internal static class VideoLinks
+    {
+        // 返回平台 + 平台视频 ID + 规范 URL；无法识别时 platform="web"
+        public static bool TryParse(string input, out string platform, out string platformVideoId, out string canonicalUrl)
+        {
+            platform = "web"; platformVideoId = ""; canonicalUrl = "";
+            var raw = (input ?? "").Trim();
+            if (raw.Length == 0) return false;
+            if (raw.IndexOf("://", StringComparison.Ordinal) < 0) raw = "https://" + raw;
+
+            // YouTube
+            var m = Regex.Match(raw, @"(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/|v/)|youtu\.be/)([A-Za-z0-9_-]{11})", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                platform = "youtube"; platformVideoId = m.Groups[1].Value;
+                canonicalUrl = "https://www.youtube.com/watch?v=" + platformVideoId;
+                return true;
+            }
+            // Vimeo
+            m = Regex.Match(raw, @"vimeo\.com/(?:video/)?(\d+)", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                platform = "vimeo"; platformVideoId = m.Groups[1].Value;
+                canonicalUrl = "https://vimeo.com/" + platformVideoId;
+                return true;
+            }
+            // Bilibili
+            m = Regex.Match(raw, @"bilibili\.com/video/(BV[0-9A-Za-z]{10}|av\d+)", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                platform = "bilibili"; platformVideoId = m.Groups[1].Value;
+                canonicalUrl = "https://www.bilibili.com/video/" + platformVideoId;
+                return true;
+            }
+            // 抖音
+            m = Regex.Match(raw, @"douyin\.com/video/(\d+)");
+            if (m.Success) { platform = "douyin"; platformVideoId = m.Groups[1].Value; canonicalUrl = "https://www.douyin.com/video/" + platformVideoId; return true; }
+            // 快手
+            m = Regex.Match(raw, @"kuaishou\.com/short-video/([0-9A-Za-z_-]+)");
+            if (m.Success) { platform = "kuaishou"; platformVideoId = m.Groups[1].Value; canonicalUrl = "https://www.kuaishou.com/short-video/" + platformVideoId; return true; }
+            // 西瓜
+            m = Regex.Match(raw, @"ixigua\.com/(\d{6,})");
+            if (m.Success) { platform = "ixigua"; platformVideoId = m.Groups[1].Value; canonicalUrl = "https://www.ixigua.com/" + platformVideoId; return true; }
+            // 腾讯视频
+            m = Regex.Match(raw, @"v\.qq\.com/x/(?:page|cover)/([0-9A-Za-z]+)\.html", RegexOptions.IgnoreCase);
+            if (m.Success) { platform = "tencentvideo"; platformVideoId = m.Groups[1].Value; canonicalUrl = "https://v.qq.com/x/page/" + platformVideoId + ".html"; return true; }
+            // 优酷
+            m = Regex.Match(raw, @"youku\.com/v_show/id_([0-9A-Za-z=]+)\.html", RegexOptions.IgnoreCase);
+            if (m.Success) { platform = "youku"; platformVideoId = m.Groups[1].Value; canonicalUrl = "https://v.youku.com/v_show/id_" + platformVideoId + ".html"; return true; }
+            // 爱奇艺
+            m = Regex.Match(raw, @"iqiyi\.com/v_([0-9a-z]+)\.html", RegexOptions.IgnoreCase);
+            if (m.Success) { platform = "iqiyi"; platformVideoId = m.Groups[1].Value; canonicalUrl = "https://www.iqiyi.com/v_" + platformVideoId + ".html"; return true; }
+
+            // 其他：仅记录 URL
+            canonicalUrl = raw;
+            platform = "web";
+            platformVideoId = ShortHash(raw);
+            return true;
+        }
+
+        public static string ShortHash(string s)
+        {
+            using (var sha = System.Security.Cryptography.SHA1.Create())
+            {
+                var h = sha.ComputeHash(Encoding.UTF8.GetBytes(s ?? ""));
+                var sb = new StringBuilder();
+                for (int i = 0; i < 8; i++) sb.Append(h[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+    }
+
+    internal sealed class VideoMetaResult
+    {
+        public string Title = "";
+        public string Description = "";
+        public string CreatorName = "";
+        public string CreatorId = "";
+        public string PublishedAt = "";
+        public int DurationSeconds;
+        public string ThumbnailUrl = "";
+        public string Status = "Unknown";     // 可用性判定
+        public string ErrorCode = "";
+        public string Method = "";
+        public bool Ok;
+        public string Message = "";
+    }
+
+    internal static class VideoMeta
+    {
+        static string Iso(long unix)
+        {
+            try { return DateTimeOffset.FromUnixTimeSeconds(unix).LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"); }
+            catch { return ""; }
+        }
+
+        static async Task<VideoMetaResult> GetJsonSafe(HttpClientHolder h, string url, int timeoutMs)
+        {
+            var res = new VideoMetaResult();
+            try
+            {
+                using (var cts = new CancellationTokenSource(timeoutMs))
+                using (var req = new HttpRequestMessage(HttpMethod.Get, url))
+                {
+                    var resp = await h.Client.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token).ConfigureAwait(false);
+                    var text = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    res.Method = "http";
+                    var code = (int)resp.StatusCode;
+                    res.ErrorCode = code.ToString(CultureInfo.InvariantCulture);
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        res.Ok = true; res.Message = text;
+                    }
+                    else res.Message = text;
+                }
+            }
+            catch (Exception ex)
+            {
+                res.Ok = false; res.Method = "http"; res.ErrorCode = "network"; res.Message = ex.Message;
+            }
+            return res;
+        }
+
+        sealed class HttpClientHolder : IDisposable
+        {
+            public System.Net.Http.HttpClient Client;
+            public void Dispose() { try { Client.Dispose(); } catch { } }
+        }
+
+        static HttpClientHolder Make()
+        {
+            return new HttpClientHolder { Client = HttpFactory.Create(TimeSpan.FromSeconds(20), "ShiDang/1.0 (Windows; video arch)") };
+        }
+
+        static string GetUrl(string url, int timeoutMs)
+        {
+            using (var cts = new CancellationTokenSource(timeoutMs))
+            {
+                var c = HttpFactory.Create(TimeSpan.FromSeconds(Math.Max(3, timeoutMs / 1000 + 3)), "ShiDang/1.0 (Windows; video arch)");
+                try
+                {
+                    var req = new HttpRequestMessage(HttpMethod.Get, url);
+                    var resp = c.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token).GetAwaiter().GetResult();
+                    var body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    return ((int)resp.StatusCode).ToString(CultureInfo.InvariantCulture) + "|" + body;
+                }
+                catch (Exception ex)
+                {
+                    return "ERR|" + ex.Message;
+                }
+                finally { c.Dispose(); }
+            }
+        }
+
+        // 同步版（供 Handler 直接调用，稳定可控）
+        public static VideoMetaResult Fetch(string platform, string vid, string canonicalUrl)
+        {
+            var res = new VideoMetaResult();
+            switch (platform)
+            {
+                case "youtube":
+                    {
+                        var url = "https://www.youtube.com/oembed?url=" + Uri.EscapeDataString(canonicalUrl) + "&format=json";
+                        var r = GetUrl(url, 12000);
+                        if (r.StartsWith("ERR|")) { res.Status = "Unknown"; res.ErrorCode = "network"; res.Method = "oembed"; res.Message = r; return res; }
+                        var sep = r.IndexOf('|');
+                        var code = r.Substring(0, sep);
+                        var body = r.Substring(sep + 1);
+                        res.Method = "oembed";
+                        if (code == "200")
+                        {
+                            res.Status = "Available"; res.Ok = true;
+                            var d = Json.Obj(body);
+                            res.Title = Json.S(d, "title");
+                            res.CreatorName = Json.S(d, "author_name");
+                            res.ThumbnailUrl = Json.S(d, "thumbnail_url");
+                        }
+                        else if (code == "401") { res.Status = "Private"; res.ErrorCode = "401"; }
+                        else if (code == "404") { res.Status = "Deleted"; res.ErrorCode = "404"; }
+                        else { res.Status = "Unknown"; res.ErrorCode = code; }
+                        return res;
+                    }
+                case "vimeo":
+                    {
+                        var url = "https://vimeo.com/api/oembed.json?url=" + Uri.EscapeDataString(canonicalUrl);
+                        var r = GetUrl(url, 12000);
+                        if (r.StartsWith("ERR|")) { res.Status = "Unknown"; res.ErrorCode = "network"; res.Method = "oembed"; res.Message = r; return res; }
+                        var sep = r.IndexOf('|');
+                        var code = r.Substring(0, sep);
+                        var body = r.Substring(sep + 1);
+                        res.Method = "oembed";
+                        if (code == "200")
+                        {
+                            res.Status = "Available"; res.Ok = true;
+                            var d = Json.Obj(body);
+                            res.Title = Json.S(d, "title");
+                            res.CreatorName = Json.S(d, "author_name");
+                            res.ThumbnailUrl = Json.S(d, "thumbnail_url");
+                            res.DurationSeconds = Json.I(d, "duration");
+                        }
+                        else if (code == "404") { res.Status = "Deleted"; res.ErrorCode = "404"; }
+                        else if (code == "403") { res.Status = "Private"; res.ErrorCode = "403"; }
+                        else if (code == "401") { res.Status = "LoginRequired"; res.ErrorCode = "401"; }
+                        else { res.Status = "Unknown"; res.ErrorCode = code; }
+                        return res;
+                    }
+                case "bilibili":
+                    {
+                        string qs;
+                        if (vid.StartsWith("av", StringComparison.OrdinalIgnoreCase)) qs = "aid=" + Uri.EscapeDataString(vid.Substring(2));
+                        else qs = "bvid=" + Uri.EscapeDataString(vid);
+                        var url = "https://api.bilibili.com/x/web-interface/view?" + qs;
+                        var r = GetUrl(url, 12000);
+                        if (r.StartsWith("ERR|")) { res.Status = "Unknown"; res.ErrorCode = "network"; res.Method = "bilibili_api"; res.Message = r; return res; }
+                        var sep = r.IndexOf('|');
+                        var code = r.Substring(0, sep);
+                        var body = r.Substring(sep + 1);
+                        res.Method = "bilibili_api";
+                        if (code != "200") { res.Status = "Unknown"; res.ErrorCode = code; return res; }
+                        var root = Json.Obj(body);
+                        if (root == null) { res.Status = "Unknown"; res.ErrorCode = "parse"; return res; }
+                        var bc = Json.I(root, "code");
+                        if (bc == 0)
+                        {
+                            res.Status = "Available"; res.Ok = true;
+                            var data = Json.D(root, "data");
+                            if (data != null)
+                            {
+                                res.Title = Json.S(data, "title");
+                                res.Description = Json.S(data, "desc");
+                                res.DurationSeconds = Json.I(data, "duration");
+                                var owner = Json.D(data, "owner");
+                                if (owner != null) { res.CreatorName = Json.S(owner, "name"); res.CreatorId = Json.S(owner, "mid"); }
+                                res.PublishedAt = Iso(Json.L(data, "pubdate"));
+                                res.ThumbnailUrl = Json.S(data, "pic");
+                            }
+                            return res;
+                        }
+                        res.ErrorCode = bc.ToString(CultureInfo.InvariantCulture);
+                        if (bc == -404) res.Status = "Deleted";
+                        else if (bc == 62002) res.Status = "Private";
+                        else res.Status = "Unknown";
+                        return res;
+                    }
+                default:
+                    {
+                        // 通用：抓一次页面看 HTTP 状态
+                        var r = GetUrl(canonicalUrl, 10000);
+                        res.Method = "page_http";
+                        if (r.StartsWith("ERR|")) { res.Status = "Unknown"; res.ErrorCode = "network"; res.Message = r; return res; }
+                        var sep = r.IndexOf('|');
+                        var code = r.Substring(0, sep);
+                        var c = 0; int.TryParse(code, out c);
+                        if (c >= 200 && c < 300) res.Status = "Available";
+                        else if (c == 404 || c == 410) res.Status = "Deleted";
+                        else if (c == 401) res.Status = "LoginRequired";
+                        else if (c == 403) res.Status = "Unknown";
+                        else res.Status = "Unknown";
+                        res.ErrorCode = code;
+                        return res;
+                    }
+            }
+        }
+    }
+
+    // ---------------- Server 部分：/api/video/* ----------------
+
+    internal partial class Server
+    {
+        readonly object _videoGate = new object();
+        VideoStore _video;
+
+        VideoStore VideoDb()
+        {
+            lock (_videoGate)
+            {
+                if (_video == null) _video = new VideoStore(_dataDir);
+                return _video;
+            }
+        }
+
+        static object VideoJson(VideoRec v)
+        {
+            return new
+            {
+                id = v.Id, platform = v.Platform, platformVideoId = v.PlatformVideoId,
+                canonicalUrl = v.CanonicalUrl, title = v.Title, description = v.Description,
+                creatorName = v.CreatorName, creatorId = v.CreatorId, publishedAt = v.PublishedAt,
+                durationSeconds = v.DurationSeconds, language = v.Language, category = v.Category,
+                createdAt = v.CreatedAt, updatedAt = v.UpdatedAt,
+                status = v.Status, lastCheckedAt = v.LastCheckedAt, lastErrorCode = v.LastErrorCode,
+                evidenceCount = v.EvidenceCount, assetCount = v.AssetCount, thumbnailUrl = v.ThumbnailUrl
+            };
+        }
+
+        void HandleVideoProviders(HttpListenerContext ctx)
+        {
+            SendJson(ctx, new
+            {
+                ok = true,
+                providers = new object[]
+                {
+                    new
+                    {
+                        id = "linkimport", name = "链接导入",
+                        capabilities = new { publicSearch = false, oauth = false, browserImport = true, metadata = true,
+                            captions = false, thumbnail = true, historicalArchive = false, mediaAcquisition = false }
+                    }
+                }
+            });
+        }
+
+        void HandleVideoList(HttpListenerContext ctx)
+        {
+            var store = VideoDb();
+            if (!store.Ready) { SendJson(ctx, new { ok = false, message = "视频库不可用：" + (store.LastError ?? "winsqlite3.dll 缺失") }, 500); return; }
+            var q = QS(ctx, "q").Trim();
+            int page = Math.Max(1, QI(ctx, "page", 1));
+            int size = Math.Max(1, Math.Min(50, QI(ctx, "pageSize", 20)));
+            int total;
+            var items = store.List(q, page, size, out total);
+            SendJson(ctx, new { ok = true, total = total, page = page, pageSize = size, items = items.Select(VideoJson).ToList() });
+        }
+
+        static object EvidenceJson(VideoEvidenceRec e)
+        {
+            return new
+            {
+                id = e.Id, videoId = e.VideoId, evidenceType = e.EvidenceType, sourceUrl = e.SourceUrl,
+                sourcePlatform = e.SourcePlatform, capturedAt = e.CapturedAt, observedAt = e.ObservedAt,
+                contentHash = e.ContentHash, notes = e.Notes, reliability = e.Reliability
+            };
+        }
+
+        static object AvailabilityJson(VideoAvailabilityRec a)
+        {
+            return new
+            {
+                id = a.Id, videoId = a.VideoId, status = a.Status, checkedAt = a.CheckedAt,
+                checkMethod = a.CheckMethod, region = a.Region, evidenceId = a.EvidenceId, errorCode = a.ErrorCode
+            };
+        }
+
+        static object AssetJson(VideoAssetRec a)
+        {
+            return new
+            {
+                id = a.Id, videoId = a.VideoId, assetType = a.AssetType, filePath = a.FilePath,
+                originalUrl = a.OriginalUrl, mimeType = a.MimeType, fileSize = a.FileSize, sha256 = a.SHA256,
+                sourceType = a.SourceType, licenseInfo = a.LicenseInfo, acquisitionMethod = a.AcquisitionMethod,
+                acquiredAt = a.AcquiredAt, permissionStatus = a.PermissionStatus
+            };
+        }
+
+        void HandleVideoDetail(HttpListenerContext ctx)
+        {
+            var store = VideoDb();
+            if (!store.Ready) { SendJson(ctx, new { ok = false, message = "视频库不可用" }, 500); return; }
+            var id = QS(ctx, "id").Trim();
+            var v = store.Load(id);
+            if (v == null) { SendJson(ctx, new { ok = false, message = "未找到该视频" }, 404); return; }
+            SendJson(ctx, new
+            {
+                ok = true,
+                video = VideoJson(v),
+                availability = store.AvailabilityHistory(v.Id).Select(AvailabilityJson).ToList(),
+                evidence = store.EvidenceList(v.Id).Select(EvidenceJson).ToList(),
+                assets = store.Assets(v.Id).Select(AssetJson).ToList()
+            });
+        }
+
+        async Task HandleVideoImport(HttpListenerContext ctx)
+        {
+            var store = VideoDb();
+            if (!store.Ready) { SendJson(ctx, new { ok = false, message = "视频库不可用：" + (store.LastError ?? "") }, 500); return; }
+            var d = Json.Obj(Body(ctx)) ?? new Dictionary<string, object>();
+            var url = Json.S(d, "url").Trim();
+            if (url.Length == 0) { SendJson(ctx, new { ok = false, message = "缺少链接" }, 400); return; }
+            string platform, vid, canonical;
+            if (!VideoLinks.TryParse(url, out platform, out vid, out canonical))
+            {
+                SendJson(ctx, new { ok = false, message = "无法解析链接" }, 400); return;
+            }
+            var meta = await Task.Run(() => VideoMeta.Fetch(platform, vid, canonical)).ConfigureAwait(false);
+            var rec = store.Upsert(new VideoRec
+            {
+                Platform = platform, PlatformVideoId = vid, CanonicalUrl = canonical,
+                Title = meta.Title, Description = meta.Description, CreatorName = meta.CreatorName,
+                CreatorId = meta.CreatorId, PublishedAt = meta.PublishedAt, DurationSeconds = meta.DurationSeconds
+            });
+            store.AddEvidence(new VideoEvidenceRec
+            {
+                VideoId = rec.Id, EvidenceType = "page_url", SourceUrl = canonical, SourcePlatform = platform,
+                CapturedAt = "", Notes = "用户导入链接（" + meta.Method + "）", Reliability = meta.Method == "" ? "user_input" : "platform_api"
+            });
+            if (!string.IsNullOrEmpty(meta.ThumbnailUrl) && !store.HasAsset(rec.Id, "Thumbnail", meta.ThumbnailUrl))
+            {
+                store.AddAsset(new VideoAssetRec
+                {
+                    VideoId = rec.Id, AssetType = "Thumbnail", OriginalUrl = meta.ThumbnailUrl, MimeType = "image/*",
+                    SourceType = "platform_meta", LicenseInfo = "", AcquisitionMethod = "reference_only", PermissionStatus = "Unknown"
+                });
+            }
+            var ev = new VideoEvidenceRec
+            {
+                VideoId = rec.Id, EvidenceType = "status_check", SourceUrl = canonical, SourcePlatform = platform,
+                CapturedAt = "", Notes = "status=" + meta.Status + (meta.ErrorCode != "" ? " code=" + meta.ErrorCode : ""), Reliability = meta.Method
+            };
+            store.AddEvidence(ev);
+            store.AddAvailability(rec.Id, meta.Status, meta.Method, meta.ErrorCode, ev.Id);
+            var fresh = store.Load(rec.Id);
+            SendJson(ctx, new { ok = true, video = VideoJson(fresh), availability = store.AvailabilityHistory(rec.Id).Select(AvailabilityJson).FirstOrDefault() });
+        }
+
+        async Task HandleVideoCheck(HttpListenerContext ctx)
+        {
+            var store = VideoDb();
+            if (!store.Ready) { SendJson(ctx, new { ok = false, message = "视频库不可用" }, 500); return; }
+            var d = Json.Obj(Body(ctx)) ?? new Dictionary<string, object>();
+            var id = Json.S(d, "id").Trim();
+            var v = store.Load(id);
+            if (v == null) { SendJson(ctx, new { ok = false, message = "未找到该视频" }, 404); return; }
+            var meta = await Task.Run(() => VideoMeta.Fetch(v.Platform, v.PlatformVideoId, v.CanonicalUrl)).ConfigureAwait(false);
+            var ev = new VideoEvidenceRec
+            {
+                VideoId = v.Id, EvidenceType = "status_check", SourceUrl = v.CanonicalUrl, SourcePlatform = v.Platform,
+                CapturedAt = "", Notes = "status=" + meta.Status + (meta.ErrorCode != "" ? " code=" + meta.ErrorCode : ""), Reliability = meta.Method
+            };
+            store.AddEvidence(ev);
+            var av = store.AddAvailability(v.Id, meta.Status, meta.Method, meta.ErrorCode, ev.Id);
+            SendJson(ctx, new { ok = true, video = VideoJson(store.Load(v.Id)), availability = AvailabilityJson(av) });
+        }
+    }
+}
