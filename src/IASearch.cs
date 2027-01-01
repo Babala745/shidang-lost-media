@@ -2853,6 +2853,7 @@ namespace ShiDang
             _uiHtml = uiHtml;
             _version = version;
             _casesPath = Path.Combine(dataDir, "cases.json");
+            LostMediaWiki.Init(dataDir);
             _ia = new IaClient(_cfg.UserAgent);
         }
 
@@ -2905,10 +2906,22 @@ namespace ShiDang
         void SendJson(HttpListenerContext ctx, object data, int status = 200)
         {
             var bytes = Encoding.UTF8.GetBytes(Json.Encode(data));
+            var ae = ctx.Request.Headers["Accept-Encoding"] ?? "";
+            var gzip = bytes.Length > 512 && ae.IndexOf("gzip", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (gzip)
+            {
+                using (var ms = new MemoryStream())
+                {
+                    using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.Optimal, true))
+                        gz.Write(bytes, 0, bytes.Length);
+                    bytes = ms.ToArray();
+                }
+            }
             ctx.Response.StatusCode = status;
             ctx.Response.ContentType = "application/json; charset=utf-8";
             ctx.Response.Headers["Cache-Control"] = "no-store";
-            ctx.Response.ContentEncoding = Encoding.UTF8;
+            if (gzip) ctx.Response.Headers["Content-Encoding"] = "gzip";
+            else ctx.Response.ContentEncoding = Encoding.UTF8;
             ctx.Response.ContentLength64 = bytes.Length;
             ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
             ctx.Response.OutputStream.Close();
@@ -2989,7 +3002,8 @@ namespace ShiDang
                     || path == "/api/video/providers" || path == "/api/video/list" || path == "/api/video/detail"
                     || path == "/api/video/search" || path == "/api/video/export" || path == "/api/video/archive"
                     || path == "/api/video/notable" || path == "/api/video/media/status"
-                    || path == "/api/video/cctv/columns" || path == "/api/lostmedia/search" || path == "/api/lostmedia/entry")
+                    || path == "/api/video/cctv/columns" || path == "/api/lostmedia/search" || path == "/api/lostmedia/entry"
+                    || path == "/api/lostmedia/tags" || path == "/api/lostmedia/crosscheck" || path == "/api/lostmedia/watch")
                 {
                     var site = ctx.Request.Headers["Sec-Fetch-Site"];
                     if (!string.IsNullOrEmpty(site) &&
@@ -3080,7 +3094,10 @@ namespace ShiDang
                 case "/api/video/media/status": HandleVideoMediaStatus(ctx); break;
                 case "/api/video/cctv/columns": HandleCctvColumns(ctx); break;
                 case "/api/lostmedia/search": HandleLostMediaSearch(ctx); break;
+                case "/api/lostmedia/tags": HandleLostMediaTags(ctx); break;
                 case "/api/lostmedia/entry": HandleLostMediaEntry(ctx); break;
+                case "/api/lostmedia/crosscheck": HandleLostMediaCrossCheck(ctx); break;
+                case "/api/lostmedia/watch": HandleLostMediaWatch(ctx); break;
                 case "/api/video/archive": HandleVideoArchive(ctx); break;
                 case "/api/search": await HandleSearch(ctx).ConfigureAwait(false); break;
                 case "/api/item": await HandleItem(ctx).ConfigureAwait(false); break;

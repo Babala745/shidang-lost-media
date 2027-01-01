@@ -115,13 +115,193 @@ namespace ShiDang
         static readonly Dictionary<string, string> Titles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         static readonly List<Dictionary<string, object>> Entries = new List<Dictionary<string, object>>();
         static DateTime IndexAt = DateTime.MinValue;
+        static string CacheDir;
+        static readonly Dictionary<string, CachedBody> MemCache = new Dictionary<string, CachedBody>(StringComparer.OrdinalIgnoreCase);
+        static readonly Dictionary<string, SearchHit> QueryCache = new Dictionary<string, SearchHit>(StringComparer.OrdinalIgnoreCase);
+        static List<Dictionary<string, object>> TagGroups;
+        static DateTime TagAt = DateTime.MinValue;
+
+        sealed class CachedBody { public string Body; public string LastModified; public string Etag; public DateTime At; }
+        sealed class SearchHit { public List<Dictionary<string, object>> Items; public int Total; public string Source; public DateTime At; }
 
         static readonly Regex SlugOk = new Regex(@"^[a-z0-9][a-z0-9\-_]{0,90}(?::[a-z0-9][a-z0-9\-_]{0,90})?$", RegexOptions.IgnoreCase);
         static readonly Regex LocRx = new Regex(@"<loc>\s*https?://lostmedia\.wikidot\.com/([^<]+?)\s*</loc>(?:\s*<lastmod>([^<]+)</lastmod>)?", RegexOptions.IgnoreCase);
         static readonly Regex LinkRx = new Regex(@"<a[^>]+href=""(?:https?://lostmedia\.wikidot\.com)?/([a-z0-9\-_]+)""[^>]*>([\s\S]*?)</a>", RegexOptions.IgnoreCase);
         static readonly Regex VideoLinkRx = new Regex(@"https?://(?:[a-z0-9\-]+\.)?(?:bilibili\.com/video/|b23\.tv/|youtube\.com/watch|youtu\.be/|archive\.org/details/|v\.qq\.com/x/cover/|cctv\.com/\d{4}/\d{2}/\d{2}/VIDE|cntv\.cn/\d{4}/\d{2}/\d{2}/VIDE)[^\s""<>\]\)]+", RegexOptions.IgnoreCase);
+        static readonly Regex TagLinkRx = new Regex(@"page-tags/tag/([^""'#?]+)", RegexOptions.IgnoreCase);
+        static readonly Regex StatusRx = new Regex(@"(丢失|部分发现|已发现|发现|来源不明|部分确定|来源确定|存在性待定|不存在|历史性)", RegexOptions.IgnoreCase);
+        static readonly Regex EraRx = new Regex(@"(?:19|20)\d{2}\s*(?:[-~～至—]\s*(?:(?:19|20)\d{2})?)?\s*年?", RegexOptions.IgnoreCase);
+        static readonly HashSet<string> StatusTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "丢失", "部分发现", "发现", "来源不明", "部分确定", "来源确定", "存在性待定", "不存在", "历史性" };
+        static readonly HashSet<string> TypeTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "广告", "动画", "剧集", "电影", "游戏", "音频", "视频", "图像", "文本", "新闻", "漫画", "特摄", "人偶剧", "戏曲曲艺", "相声", "鬼畜", "应用", "其他" };
+        static readonly HashSet<string> RegionTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "cn", "jp", "us", "uk", "au", "br", "ca", "de", "es", "fr", "in", "it", "kp", "kr", "my", "ph", "pl", "pt", "ru", "th", "vn" };
+        static readonly HashSet<string> OpsTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "admin", "component", "template", "工房", "编辑保护", "总览", "指导", "待处理", "待改进", "起草中", "需更新" };
 
         public static bool ValidSlug(string s) { return !string.IsNullOrEmpty(s) && SlugOk.IsMatch(s); }
+
+        public static void Init(string dataDir)
+        {
+            CacheDir = Path.Combine(dataDir ?? ".", "lostmedia-cache");
+            try { Directory.CreateDirectory(CacheDir); } catch { }
+        }
+
+        internal static string CacheKey(string url)
+        {
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(url))).Replace("-", "").Substring(0, 24).ToLowerInvariant();
+        }
+
+        // 磁盘缓存 + 条件请求：过期后用 If-Modified-Since/If-None-Match 复核，304 零正文传输；
+        // 断网或站点超时则降级使用本地缓存，保证离线可读且不重复消耗站点带宽
+        static string CachedGet(string url, int timeoutMs, double ttlHours)
+        {
+            var key = CacheKey(url);
+            var bodyPath = CacheDir == null ? null : Path.Combine(CacheDir, key + ".body");
+            var metaPath = CacheDir == null ? null : Path.Combine(CacheDir, key + ".meta");
+            CachedBody mem;
+            lock (Gate) { MemCache.TryGetValue(key, out mem); }
+            if (mem != null && (DateTime.Now - mem.At).TotalHours < ttlHours) return mem.Body;
+            string diskBody = null, lm = "", etag = "";
+            DateTime diskAt = DateTime.MinValue;
+            if (bodyPath != null && File.Exists(bodyPath))
+            {
+                try
+                {
+                    diskBody = File.ReadAllText(bodyPath, Encoding.UTF8).TrimStart('\uFEFF');
+                    if (File.Exists(metaPath))
+                    {
+                        var lines = File.ReadAllLines(metaPath, Encoding.UTF8);
+                        if (lines.Length > 0) lm = lines[0].TrimStart('\uFEFF').Trim();
+                        if (lines.Length > 1) etag = lines[1];
+                        if (lines.Length > 2) DateTime.TryParse(lines[2], out diskAt);
+                    }
+                }
+                catch { diskBody = null; }
+            }
+            if (diskBody != null && (DateTime.Now - diskAt).TotalHours < ttlHours)
+            {
+                lock (Gate) MemCache[key] = new CachedBody { Body = diskBody, LastModified = lm, Etag = etag, At = diskAt };
+                return diskBody;
+            }
+            var raw = VideoMeta.HttpGetConditional(url, timeoutMs, lm, etag, out var nlm, out var netag);
+            var p = raw.Split(new[] { '|' }, 2);
+            if (p[0] == "304" && diskBody != null)
+            {
+                try
+                {
+                    if (bodyPath != null) File.WriteAllText(metaPath, (nlm.Length > 0 ? nlm : lm) + "\n" + (netag.Length > 0 ? netag : etag) + "\n" + DateTime.Now.ToString("o"), Encoding.UTF8);
+                }
+                catch { }
+                lock (Gate) MemCache[key] = new CachedBody { Body = diskBody, LastModified = nlm.Length > 0 ? nlm : lm, Etag = netag.Length > 0 ? netag : etag, At = DateTime.Now };
+                return diskBody;
+            }
+            if (p[0] == "200" && p.Length > 1)
+            {
+                try
+                {
+                    if (bodyPath != null)
+                    {
+                        File.WriteAllText(bodyPath, p[1], new UTF8Encoding(false));
+                        File.WriteAllText(metaPath, nlm + "\n" + netag + "\n" + DateTime.Now.ToString("o"), new UTF8Encoding(false));
+                    }
+                }
+                catch { }
+                lock (Gate) MemCache[key] = new CachedBody { Body = p[1], LastModified = nlm, Etag = netag, At = DateTime.Now };
+                return p[1];
+            }
+            // 网络异常时用旧缓存兜底，不阻塞用户
+            return diskBody ?? ("ERR|" + (p.Length > 1 ? p[1] : p[0]));
+        }
+
+        // 标签云导航：一次抓取长期缓存，按状态 / 类型 / 地区 / 题材分组
+        public static List<Dictionary<string, object>> Tags()
+        {
+            lock (Gate)
+            {
+                if (TagGroups != null && (DateTime.Now - TagAt).TotalHours < 24) return TagGroups;
+            }
+            var html = CachedGet(Base + "system:page-tags", 20000, 24);
+            if (html.StartsWith("ERR|") || html.StartsWith("404|")) return new List<Dictionary<string, object>>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var groups = new Dictionary<string, List<string>>(StringComparer.Ordinal)
+            {
+                { "状态", new List<string>() }, { "类型", new List<string>() },
+                { "地区", new List<string>() }, { "题材", new List<string>() }, { "站务", new List<string>() }
+            };
+            foreach (Match m in TagLinkRx.Matches(html))
+            {
+                var tag = System.Net.WebUtility.UrlDecode(m.Groups[1].Value).Trim();
+                if (tag.Length == 0 || tag.Contains("#") || !seen.Add(tag)) continue;
+                var grp = StatusTags.Contains(tag) ? "状态"
+                    : TypeTags.Contains(tag) ? "类型"
+                    : RegionTags.Contains(tag) ? "地区"
+                    : OpsTags.Contains(tag) ? "站务" : "题材";
+                groups[grp].Add(tag);
+            }
+            var result = new List<Dictionary<string, object>>();
+            foreach (var kv in groups)
+            {
+                kv.Value.Sort(StringComparer.OrdinalIgnoreCase);
+                result.Add(new Dictionary<string, object> { { "group", kv.Key }, { "tags", kv.Value } });
+            }
+            lock (Gate) { TagGroups = result; TagAt = DateTime.Now; }
+            return result;
+        }
+
+        // 解析条目标题中的状态与年代（中文维基标题体例：“名称”（来源不明的…；2013-2022年））
+        internal static void ParseTitleMeta(string title, out string status, out string era, out string bracket)
+        {
+            status = ""; era = ""; bracket = "";
+            var t = title ?? "";
+            var start = t.LastIndexOf('（');
+            var end = t.LastIndexOf('）');
+            if (start >= 0 && end > start)
+            {
+                bracket = t.Substring(start + 1, end - start - 1).Trim();
+                var sm = StatusRx.Match(bracket);
+                if (sm.Success) status = sm.Groups[1].Value;
+                var em = EraRx.Match(bracket);
+                if (em.Success) era = em.Value.Trim();
+            }
+            if (string.IsNullOrEmpty(status))
+            {
+                var sm = StatusRx.Match(t);
+                if (sm.Success) status = sm.Groups[1].Value;
+            }
+        }
+
+        static Dictionary<string, object> MakeItem(string slug, string title, string updated, string created,
+            string excerpt, string url, object tags, object rating, object comments, object author)
+        {
+            string status, era, bracket;
+            ParseTitleMeta(title, out status, out era, out bracket);
+            var item = new Dictionary<string, object>
+            {
+                { "slug", slug }, { "title", title }, { "hasChineseTitle", true },
+                { "updated", updated ?? "" }, { "created", created ?? "" }, { "url", url },
+                { "excerpt", StripTags(excerpt ?? "") }, { "source", "fulltext" },
+                { "status", status }, { "era", era }, { "bracket", bracket }
+            };
+            if (tags != null) item["tags"] = tags;
+            if (rating != null) item["rating"] = rating;
+            if (comments != null) item["comments"] = comments;
+            if (author != null) item["author"] = author;
+            return item;
+        }
+
+        internal static string LinkGroup(string url)
+        {
+            var u = (url ?? "").ToLowerInvariant();
+            if (u.Contains("bilibili.com") || u.Contains("b23.tv")) return "bilibili";
+            if (u.Contains("youtube.com") || u.Contains("youtu.be")) return "youtube";
+            if (u.Contains("archive.org")) return "archive";
+            if (u.Contains("cctv.com") || u.Contains("cntv.cn")) return "cctv";
+            if (u.Contains("youku.com") || u.Contains("tudou.com") || u.Contains("iqiyi.com") || u.Contains("v.qq.com")) return "cn_video";
+            return "other";
+        }
 
         static string StripTags(string s)
         {
@@ -189,27 +369,38 @@ namespace ShiDang
         }
 
         // 全文检索（正文/标题/标签/作者/时间范围），数据源为维基数据库公开搜索服务；
-        // 不可用时降级到 sitemap 标题索引。返回 source 标明当前链路
+        // 不可用时降级到 sitemap 标题索引。查询结果 10 分钟内复用，减少重复请求
         public static List<Dictionary<string, object>> Search(string q, int page, int pageSize,
-            string tags, string author, string dateFrom, string dateTo, out int total, out string source)
+            string tags, string author, string dateFrom, string dateTo, out int total, out string source,
+            string sort)
         {
             total = 0;
             source = "sitemap";
+            var qTag = string.IsNullOrWhiteSpace(tags) ? DefaultTags : (tags.Trim() + " " + DefaultTags);
+            var cacheKey = string.Join("\u0001", q ?? "", page, pageSize, qTag, author ?? "", dateFrom ?? "", dateTo ?? "", sort ?? "");
+            SearchHit hit;
+            lock (Gate) QueryCache.TryGetValue(cacheKey, out hit);
+            if (hit != null && (DateTime.Now - hit.At).TotalMinutes < 10)
+            {
+                total = hit.Total; source = hit.Source;
+                return hit.Items;
+            }
             var urlBase = SearchApi + "?wiki=lostmedia&q=" + Uri.EscapeDataString(q ?? "")
                 + "&author=" + Uri.EscapeDataString(author ?? "")
-                + "&tags=" + Uri.EscapeDataString(string.IsNullOrWhiteSpace(tags) ? DefaultTags : tags)
+                + "&tags=" + Uri.EscapeDataString(qTag)
                 + "&datefrom=" + Uri.EscapeDataString(dateFrom ?? "")
-                + "&dateto=" + Uri.EscapeDataString(dateTo ?? "") + "&page=";
+                + "&dateto=" + Uri.EscapeDataString(dateTo ?? "")
+                + "&sort=" + Uri.EscapeDataString(sort ?? "") + "&page=";
             // API 每页 10 条；按前端 pageSize 聚合若干 API 页，保持前端分页不变
-            int apiPage = (page - 1) * Math.Max(1, (int)Math.Ceiling(pageSize / 10.0)) + 1;
+            int perPage = Math.Max(1, (int)Math.Ceiling(pageSize / 10.0));
+            int apiPage = (page - 1) * perPage + 1;
             var list = new List<Dictionary<string, object>>();
             bool ok = false;
-            for (int k = 0; k < 4 && list.Count < pageSize; k++, apiPage++)
+            for (int k = 0; k < perPage && list.Count < pageSize; k++, apiPage++)
             {
-                var raw = VideoMeta.HttpGet(urlBase + apiPage.ToString(CultureInfo.InvariantCulture), 25000);
-                var p = raw.Split(new[] { '|' }, 2);
-                if (p[0] != "200" || p.Length < 2) break;
-                var root = Json.Obj(p[1]);
+                var body = CachedGet(urlBase + apiPage.ToString(CultureInfo.InvariantCulture), 25000, 0.25);
+                if (body.StartsWith("ERR|", StringComparison.Ordinal)) break;
+                var root = Json.Obj(body);
                 var arr = root == null ? null : Json.A(root, "results");
                 if (arr == null) break;
                 ok = true;
@@ -223,29 +414,26 @@ namespace ShiDang
                     var link = Json.S(d, "url");
                     var slug = link.TrimEnd('/').Split('/').LastOrDefault() ?? "";
                     if (!ValidSlug(slug)) continue;
-                    var item = new Dictionary<string, object>
-                    {
-                        { "slug", slug },
-                        { "title", Json.S(d, "title") },
-                        { "hasChineseTitle", true },
-                        { "updated", Json.S(d, "lastmod") },
-                        { "created", Json.S(d, "created_at") },
-                        { "url", link },
-                        { "excerpt", StripTags(Json.S(d, "content")) },
-                        { "source", "fulltext" }
-                    };
-                    object tv, av, cv;
-                    if (d.TryGetValue("tags", out tv)) item["tags"] = tv;
-                    if (d.TryGetValue("rating", out av)) item["rating"] = av;
-                    if (d.TryGetValue("comments", out cv)) item["comments"] = cv;
-                    list.Add(item);
+                    object tv, av, cv, au;
+                    d.TryGetValue("tags", out tv);
+                    d.TryGetValue("rating", out av);
+                    d.TryGetValue("comments", out cv);
+                    d.TryGetValue("author", out au);
+                    list.Add(MakeItem(slug, Json.S(d, "title"), Json.S(d, "lastmod"), Json.S(d, "created_at"),
+                        Json.S(d, "content"), link, tv, av, cv, au));
                 }
                 if (arr.Length == 0 || lastPage) break;
             }
             if (ok)
             {
                 source = "fulltext";
-                return list.Take(pageSize).ToList();
+                list = SortItems(list, sort).Take(pageSize).ToList();
+                lock (Gate)
+                {
+                    if (QueryCache.Count > 120) QueryCache.Clear();
+                    QueryCache[cacheKey] = new SearchHit { Items = list, Total = total, Source = source, At = DateTime.Now };
+                }
+                return list;
             }
 
             // 降级：sitemap 标题索引
@@ -258,26 +446,69 @@ namespace ShiDang
                     e["title"].ToString().IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
                     || e["slug"].ToString().IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
             }
-            else
-            {
-                entries = Entries.OrderByDescending(e => e["updated"].ToString()).ToList();
-            }
+            else entries = Entries.OrderByDescending(e => e["updated"].ToString()).ToList();
             total = entries.Count;
+            // 降级结果不进查询缓存，避免一次网络抖动把 sitemap 结果粘住 10 分钟
             return entries.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+        }
+
+        static List<Dictionary<string, object>> SortItems(List<Dictionary<string, object>> list, string sort)
+        {
+            if (string.IsNullOrWhiteSpace(sort)) return list;
+            if (sort == "created_desc") return list.OrderByDescending(d => Str(d, "created")).ToList();
+            if (sort == "updated_desc") return list.OrderByDescending(d => Str(d, "updated")).ToList();
+            if (sort == "rating_desc") return list.OrderByDescending(d => Num(d, "rating")).ToList();
+            if (sort == "comments_desc") return list.OrderByDescending(d => Num(d, "comments")).ToList();
+            return list;
+        }
+
+        static string Str(Dictionary<string, object> d, string key)
+        {
+            object v;
+            return d.TryGetValue(key, out v) && v != null ? v.ToString() : "";
+        }
+
+        static double Num(Dictionary<string, object> d, string key)
+        {
+            object v;
+            if (!d.TryGetValue(key, out v) || v == null) return 0;
+            double n; return double.TryParse(v.ToString(), out n) ? n : 0;
+        }
+
+        // 本地库交叉比对：条目正文链接是否已入拾档视频库（纯本地，零外网流量）
+        public static List<Dictionary<string, object>> CrossCheck(List<string> links, VideoStore video)
+        {
+            var result = new List<Dictionary<string, object>>();
+            if (links == null) return result;
+            foreach (var u in links)
+            {
+                string platform, pid, canonical;
+                var parsed = VideoLinks.TryParse(u, out platform, out pid, out canonical);
+                var rec = parsed && platform != "web" && video != null ? video.FindByPlatform(platform, pid) : null;
+                result.Add(new Dictionary<string, object>
+                {
+                    { "url", u }, { "platform", platform }, { "inLibrary", rec != null },
+                    { "videoId", rec == null ? "" : rec.Id },
+                    { "title", rec == null ? "" : rec.Title },
+                    { "status", rec == null ? "" : rec.Status },
+                    { "group", LinkGroup(u) }
+                });
+            }
+            return result;
         }
 
         public static Dictionary<string, object> Entry(string slug)
         {
             if (!ValidSlug(slug)) return null;
-            EnsureIndex(false);
-            var raw = VideoMeta.HttpGet(Base + slug, 25000);
-            var p = raw.Split(new[] { '|' }, 2);
-            if (p[0] != "200" || p.Length < 2) return null;
-            var html = p[1];
+            // 全文 API 可用时不抓 9 个中文标题索引页；仅在索引已加载时复用中文标题
+            var html = CachedGet(Base + slug, 25000, 24);
+            if (html.StartsWith("ERR|") || html.StartsWith("404|")) return null;
             var tm = Regex.Match(html, @"<title>([\s\S]*?)</title>", RegexOptions.IgnoreCase);
             var title = tm.Success ? StripTags(tm.Groups[1].Value).Replace(" - 失传媒体中文维基", "").Trim() : slug;
             string zh;
             if (Titles.TryGetValue(slug, out zh) && !string.IsNullOrEmpty(zh)) title = zh;
+            string status, era, bracket;
+            ParseTitleMeta(title, out status, out era, out bracket);
             // 正文起于 main-content，止于讨论区/页脚
             var start = html.IndexOf("id=\"main-content\"", StringComparison.OrdinalIgnoreCase);
             var body = start >= 0 ? html.Substring(start) : html;
@@ -291,10 +522,27 @@ namespace ShiDang
                 var u = System.Net.WebUtility.HtmlDecode(m.Value).TrimEnd('.', ',', ';', '。', '，');
                 if (seen.Add(u)) links.Add(u);
             }
+            var groups = new Dictionary<string, List<string>>();
+            foreach (var u in links)
+            {
+                var g = LinkGroup(u);
+                List<string> arr;
+                if (!groups.TryGetValue(g, out arr)) { arr = new List<string>(); groups[g] = arr; }
+                arr.Add(u);
+            }
+            var tags = new List<string>();
+            var tagSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match m in TagLinkRx.Matches(body))
+            {
+                var t = System.Net.WebUtility.UrlDecode(m.Groups[1].Value).Trim();
+                if (t.Length > 0 && !t.Contains("#") && tagSeen.Add(t)) tags.Add(t);
+            }
             return new Dictionary<string, object>
             {
                 { "slug", slug }, { "title", title }, { "url", Base + slug },
-                { "summary", plain.Length > 420 ? plain.Substring(0, 420) + "…" : plain },
+                { "status", status }, { "era", era }, { "bracket", bracket },
+                { "tags", tags }, { "groups", groups },
+                { "summary", plain.Length > 1200 ? plain.Substring(0, 1200) + "…" : plain },
                 { "links", links }
             };
         }
@@ -1074,6 +1322,32 @@ namespace ShiDang
             }
         }
 
+        // 条件 GET：带 If-Modified-Since / If-None-Match，站点未变更时只回 304（零正文传输）
+        public static string HttpGetConditional(string url, int timeoutMs, string ifModifiedSince, string ifNoneMatch,
+            out string lastModified, out string etag)
+        {
+            lastModified = ""; etag = "";
+            using (var cts = new CancellationTokenSource(timeoutMs))
+            {
+                try
+                {
+                    using (var req = new HttpRequestMessage(HttpMethod.Get, url))
+                    {
+                        if (!string.IsNullOrEmpty(ifModifiedSince)) req.Headers.TryAddWithoutValidation("If-Modified-Since", ifModifiedSince);
+                        if (!string.IsNullOrEmpty(ifNoneMatch)) req.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch);
+                        var resp = SharedHttp().SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token).GetAwaiter().GetResult();
+                        IEnumerable<string> vals;
+                        if (resp.Content.Headers.TryGetValues("Last-Modified", out vals)) lastModified = vals.FirstOrDefault() ?? "";
+                        if (resp.Headers.TryGetValues("ETag", out vals)) etag = vals.FirstOrDefault() ?? "";
+                        if ((int)resp.StatusCode == 304) return "304|";
+                        var bytes = resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                        return ((int)resp.StatusCode).ToString(CultureInfo.InvariantCulture) + "|" + Encoding.UTF8.GetString(bytes);
+                    }
+                }
+                catch (Exception ex) { return "ERR|" + ex.Message; }
+            }
+        }
+
         // 跟随重定向拿最终 URL（分享短链 b23.tv / v.douyin.com 等的正式页）；失败返回 ""
         public static string ResolveRedirect(string url, int timeoutMs)
         {
@@ -1703,13 +1977,20 @@ namespace ShiDang
                 int total;
                 string source;
                 var items = LostMediaWiki.Search(q, page, size, QS(ctx, "tags"), QS(ctx, "author"),
-                    QS(ctx, "datefrom"), QS(ctx, "dateto"), out total, out source);
+                    QS(ctx, "datefrom"), QS(ctx, "dateto"), out total, out source, QS(ctx, "sort"));
                 SendJson(ctx, new { ok = true, total = total, page = page, pageSize = size, q = q, source = source, items = items });
             }
             catch (Exception ex) { SendJson(ctx, new { ok = false, message = ex.Message }, 500); }
         }
 
-        // 失传媒体中文维基：条目详情 + 正文中的视频链接（供一键导入拾档视频库）
+        // 失传媒体中文维基：标签云导航（状态 / 类型 / 地区 / 题材）
+        void HandleLostMediaTags(HttpListenerContext ctx)
+        {
+            try { SendJson(ctx, new { ok = true, groups = LostMediaWiki.Tags() }); }
+            catch (Exception ex) { SendJson(ctx, new { ok = false, message = ex.Message }, 500); }
+        }
+
+        // 失传媒体中文维基：条目详情 + 正文中的视频链接（按平台分组 + 本地库比对）
         void HandleLostMediaEntry(HttpListenerContext ctx)
         {
             try
@@ -1717,7 +1998,87 @@ namespace ShiDang
                 var slug = QS(ctx, "slug").Trim();
                 var entry = LostMediaWiki.Entry(slug);
                 if (entry == null) { SendJson(ctx, new { ok = false, message = "条目不存在或读取失败" }, 404); return; }
-                SendJson(ctx, new { ok = true, entry = entry });
+                var links = entry.ContainsKey("links") ? entry["links"] as List<string> : null;
+                var cross = LostMediaWiki.CrossCheck(links, VideoDb());
+                SendJson(ctx, new { ok = true, entry = entry, cross = cross,
+                    watched = LmWatchLoad().Any(w => w["slug"].ToString() == slug) });
+            }
+            catch (Exception ex) { SendJson(ctx, new { ok = false, message = ex.Message }, 500); }
+        }
+
+        // 失传媒体条目链接与本地视频库交叉比对（纯本地零流量）
+        void HandleLostMediaCrossCheck(HttpListenerContext ctx)
+        {
+            try
+            {
+                var d = Json.Obj(Body(ctx));
+                var arr = d == null ? null : Json.A(d, "links");
+                var links = new List<string>();
+                if (arr != null) foreach (var o in arr) { var s = o as string; if (!string.IsNullOrWhiteSpace(s)) links.Add(s); }
+                SendJson(ctx, new { ok = true, items = LostMediaWiki.CrossCheck(links, VideoDb()) });
+            }
+            catch (Exception ex) { SendJson(ctx, new { ok = false, message = ex.Message }, 500); }
+        }
+
+        string LmWatchPath() { return Path.Combine(_dataDir, "lostmedia-watch.json"); }
+
+        List<Dictionary<string, object>> LmWatchLoad()
+        {
+            try
+            {
+                var path = LmWatchPath();
+                if (!File.Exists(path)) return new List<Dictionary<string, object>>();
+                var root = Json.Obj(File.ReadAllText(path, Encoding.UTF8));
+                var arr = root == null ? null : Json.A(root, "items");
+                var list = new List<Dictionary<string, object>>();
+                if (arr != null) foreach (var o in arr) { var d = Json.D(o); if (d != null) list.Add(d); }
+                return list;
+            }
+            catch { return new List<Dictionary<string, object>>(); }
+        }
+
+        void LmWatchSave(List<Dictionary<string, object>> list)
+        {
+            ConfigStore.AtomicWrite(LmWatchPath(), Json.Encode(new { items = list }));
+        }
+
+        // 关注清单 / 待复核队列：本地存储，不消耗维基带宽
+        void HandleLostMediaWatch(HttpListenerContext ctx)
+        {
+            try
+            {
+                var list = LmWatchLoad();
+                var method = ctx.Request.HttpMethod.ToUpperInvariant();
+                if (method == "GET") { SendJson(ctx, new { ok = true, items = list }); return; }
+                var d = Json.Obj(Body(ctx));
+                if (d == null) { SendJson(ctx, new { ok = false, message = "请求体无效" }, 400); return; }
+                var slug = Json.S(d, "slug").Trim();
+                if (!LostMediaWiki.ValidSlug(slug)) { SendJson(ctx, new { ok = false, message = "无效条目 slug" }, 400); return; }
+                var existing = list.FirstOrDefault(w => w.ContainsKey("slug") && w["slug"].ToString() == slug);
+                if (method == "DELETE" || Json.S(d, "del") == "1")
+                {
+                    if (existing != null) { list.Remove(existing); LmWatchSave(list); }
+                    SendJson(ctx, new { ok = true, watched = false, items = list }); return;
+                }
+                var now = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                if (existing == null)
+                {
+                    existing = new Dictionary<string, object>
+                    {
+                        { "slug", slug }, { "title", Json.S(d, "title") }, { "url", "https://lostmedia.wikidot.com/" + slug },
+                        { "note", Json.S(d, "note") }, { "state", Json.S(d, "state") == "" ? "待复核" : Json.S(d, "state") },
+                        { "addedAt", now }, { "checkedAt", "" }
+                    };
+                    list.Insert(0, existing);
+                }
+                else
+                {
+                    if (d.ContainsKey("note")) existing["note"] = Json.S(d, "note");
+                    if (d.ContainsKey("state")) existing["state"] = Json.S(d, "state");
+                    if (Json.S(d, "check") == "1") existing["checkedAt"] = now;
+                }
+                LmWatchSave(list);
+                SendJson(ctx, new { ok = true, watched = true, items = list });
             }
             catch (Exception ex) { SendJson(ctx, new { ok = false, message = ex.Message }, 500); }
         }
@@ -2373,6 +2734,16 @@ namespace ShiDang
                 var cols = CctvCatalog.Parse("{\"response\":{\"numFound\":350,\"docs\":[{\"column_name\":\"新闻联播\",\"channel_name\":\"CCTV-1 综合\",\"lastVIDE\":{\"videoUrl\":\"https://tv.cctv.com/2026/12/31/VIDE1.shtml\"}}]}}", out colFound);
                 check("cctv catalog parse", colFound == 350 && cols.Count == 1 && cols[0]["name"].ToString() == "新闻联播" && cols[0]["lastVideoUrl"].ToString().EndsWith("VIDE1.shtml"));
                 check("lostmedia slug guard", LostMediaWiki.ValidSlug("guang-gao-de-xiao-qu") && LostMediaWiki.ValidSlug("deleted:rahomevision") && !LostMediaWiki.ValidSlug("../etc/passwd") && !LostMediaWiki.ValidSlug("a:b:c"));
+                string lmSt, lmEra, lmBr;
+                LostMediaWiki.ParseTitleMeta("“广告の小曲”（来源不明的出现在视频广告中的背景音乐；2013-2022年）", out lmSt, out lmEra, out lmBr);
+                check("lostmedia title meta", lmSt == "来源不明" && lmEra.Contains("2013"));
+                check("lostmedia link group", LostMediaWiki.LinkGroup("https://www.bilibili.com/video/av7") == "bilibili"
+                    && LostMediaWiki.LinkGroup("https://archive.org/details/foo") == "archive");
+                check("lostmedia cache key", LostMediaWiki.CacheKey("https://x/a").Length == 24
+                    && LostMediaWiki.CacheKey("https://x/a") == LostMediaWiki.CacheKey("https://x/a")
+                    && LostMediaWiki.CacheKey("https://x/a") != LostMediaWiki.CacheKey("https://x/b"));
+                var cross = LostMediaWiki.CrossCheck(new List<string> { "https://www.bilibili.com/video/av7" }, store);
+                check("lostmedia crosscheck", cross.Count == 1 && cross[0]["platform"].ToString() == "bilibili" && !((bool)cross[0]["inLibrary"]));
             }
             catch (Exception ex)
             {

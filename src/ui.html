@@ -102,7 +102,9 @@ a:hover{text-decoration:underline}
 .lmcard{border:1px solid var(--border2);border-radius:6px;padding:10px 12px;background:var(--panel2)}
 .lmcard .lmt{font-size:12.5px;font-weight:700;color:var(--ink);line-height:1.4}
 .lmcard .lmm{font-size:10.5px;color:var(--faint);font-family:var(--mono);margin-top:3px;word-break:break-all}
-.lmcard .lma{display:flex;gap:5px;margin-top:8px}
+.lmcard .lma{display:flex;gap:var(--gap-sm);margin-top:8px;flex-wrap:wrap}
+.chip{display:inline-block;border:1px solid var(--line2);border-radius:4px;padding:1px 6px;background:var(--panel2);color:var(--ink2);font-size:10.5px;line-height:1.6;cursor:pointer}
+.chip:hover{border-color:var(--accent);color:var(--ink)}
 
 /* ---------- toolbar ---------- */
 .toolbar{
@@ -739,8 +741,22 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
   </div>
 
   <div class="tb-row tb-filters" id="lmBar" style="display:none">
-    <span class="lbl">失传媒体中文维基</span>
-    <span class="lbl" style="color:var(--faint)" id="lmHint">按中文条目名或拼音检索；点条目查看正文视频链接，可一键导入拾档视频库</span>
+    <span class="lbl">维基筛选</span>
+    <select class="fin" id="lmStatus" title="按条目状态标签筛选">
+      <option value="">全部状态</option><option value="丢失">丢失</option><option value="部分发现">部分发现</option>
+      <option value="发现">发现</option><option value="来源不明">来源不明</option><option value="部分确定">部分确定</option>
+      <option value="来源确定">来源确定</option><option value="存在性待定">存在性待定</option><option value="不存在">不存在</option>
+      <option value="历史性">历史性</option>
+    </select>
+    <select class="fin" id="lmSort" title="排序">
+      <option value="">相关度</option><option value="created_desc">最新创建</option>
+      <option value="updated_desc">最近更新</option><option value="rating_desc">评分高</option><option value="comments_desc">讨论多</option>
+    </select>
+    <input class="fin" id="lmAuthor" placeholder="作者" style="width:88px" title="按条目创建者筛选">
+    <span class="lbl">创建</span><input class="num" id="lmFrom" placeholder="起" maxlength="10" title="YYYY-MM-DD">
+    <span class="lbl">—</span><input class="num" id="lmTo" placeholder="止" maxlength="10" title="YYYY-MM-DD">
+    <button class="btn btn-quiet" id="lmClear" title="清除全部筛选">清除</button>
+    <span class="lbl" style="color:var(--faint)" id="lmHint">按需抓取，结果本地缓存复用</span>
   </div>
 
   <div class="adv open" id="adv">
@@ -1012,11 +1028,13 @@ var CATEGORIES=[
    modes:[{id:"video",name:"视频库 / 搜索"}],def:"video"},
   {id:"cctv",name:"CCTV 节目库",desc:"仿央视官网「栏目大全」的频道 / 分类 / 首字母三维浏览，加栏目名搜索、最新一期一键导入与历史节目回溯。",
    modes:[{id:"cctv",name:"栏目大全"},{id:"cctvsearch",name:"节目搜索"}],def:"cctv"},
-  {id:"lostmedia",name:"失传媒体维基",desc:"联动失传媒体中文维基：条目索引、中文标题检索、正文视频链接一键导入拾档证据链。",
-   modes:[{id:"lostmedia",name:"条目索引"}],def:"lostmedia"}
+  {id:"lostmedia",name:"失传媒体维基",desc:"联动失传媒体中文维基：全文检索、标签云导航、最新动态、本地库交叉比对与关注清单；正文视频链接按需导入拾档证据链。",
+   modes:[{id:"lostmedia",name:"条目检索"},{id:"lmtags",name:"标签导航"},{id:"lmnew",name:"最新动态"},{id:"lmwatch",name:"关注清单"}],def:"lostmedia"}
 ];
-var MODE_CAT={archive:"ia",wayback:"ia",video:"video",cctv:"cctv",cctvsearch:"cctv",lostmedia:"lostmedia"};
+var MODE_CAT={archive:"ia",wayback:"ia",video:"video",cctv:"cctv",cctvsearch:"cctv",
+  lostmedia:"lostmedia",lmtags:"lostmedia",lmnew:"lostmedia",lmwatch:"lostmedia"};
 var S={q:"",mode:"home",channel:"smart",sort:"",page:1,pageSize:20,
+  lmTag:"",lmStatus:"",lmFrom:"",lmTo:"",lmSort:"",lmAuthor:"",
   filters:{mediatype:"",language:"",yearFrom:"",yearTo:"",collection:"",title:"",creator:"",subject:"",exclude:"",free:false},
   total:0,items:[],facets:[],loading:false,aiOk:false,last:"normal",
   wb:{snaps:[],sel:[],nearest:null},shownFacets:{},data:null,openGroups:{},siteSort:"recommend",siteScope:"all"};
@@ -1788,6 +1806,9 @@ function run(mode,keepPage){
   if(S.mode==="cctv"){runCctvColumns();return;}
   if(S.mode==="cctvsearch"){runCctvSearch();return;}
   if(S.mode==="lostmedia"){runLostMedia();return;}
+  if(S.mode==="lmtags"){runLmTags();return;}
+  if(S.mode==="lmnew"){runLmNew();return;}
+  if(S.mode==="lmwatch"){runLmWatch();return;}
   var mm=S.q.match(/^(?:https?:\/\/)?(?:web\.)?archive\.org\/details\/([^\/?#\s]+)/i);
   if(mm&&S.mode!=="wayback"){S.q=decodeURIComponent(mm[1]);$("q").value=S.q;MODEQ[S.mode]=S.q;loadDetail({id:S.q,title:S.q});return;}
   if(S.mode==="wayback"){runWb();return;}
@@ -2687,6 +2708,7 @@ function modeIntro(m){
       +feats([T("AI 辅助检索"),T("筛选/分面"),T("合并版本"),T("线索板/收藏")])
       +'</div></div>';
   }
+  if(m==="lmtags"||m==="lmnew"||m==="lmwatch")return '<div class="state">正在读取…</div>';
   return '<div style="display:grid;grid-template-columns:1fr;gap:10px;max-width:720px">'
     +'<div style="border:1px solid var(--line2);border-radius:6px;padding:14px 16px;background:var(--panel2)">'
     +cap(T("视频考古"))
@@ -2748,22 +2770,24 @@ function setMode(m){
   if($("videoBar"))$("videoBar").style.display=m==="video"?"":"none";
   if($("cctvBar"))$("cctvBar").style.display=m==="cctv"?"":"none";
   if($("cctvSearchBar"))$("cctvSearchBar").style.display=m==="cctvsearch"?"":"none";
-  if($("lmBar"))$("lmBar").style.display=m==="lostmedia"?"":"none";
+  var lmMode=m==="lostmedia"||m==="lmtags"||m==="lmnew"||m==="lmwatch";
+  if($("lmBar"))$("lmBar").style.display=(m==="lostmedia"||m==="lmnew")?"":"none";
+  var lmsearch=m==="lostmedia"||m==="lmnew";
   $("wbMore").textContent="收起筛选 ▴";
   $("btnAi").style.display=m==="archive"?"":"none";
   $("btnFilters").style.display=m==="archive"?"":"none";
   if(m==="archive")$("adv").classList.add("open"); else $("adv").classList.remove("open");
-  $("btnSearch").textContent=m==="wayback"?"查询":(m==="video"?"找视频":(m==="cctv"||m==="cctvsearch"?"搜栏目/节目":(m==="lostmedia"?"搜条目":"检索")));
+  $("btnSearch").textContent=m==="wayback"?"查询":(m==="video"?"找视频":(m==="cctv"||m==="cctvsearch"?"搜栏目/节目":(lmsearch?"搜条目":"检索")));
   $("side").classList.remove("hidden");
-  if(m==="video"||m==="cctv"||m==="cctvsearch"||m==="lostmedia")$("side").classList.add("hidden");
+  if(m==="video"||m==="cctv"||m==="cctvsearch"||lmMode)$("side").classList.add("hidden");
   if(m==="wayback")$("side").innerHTML="";
   else if($("side").querySelector(".thumbs"))$("side").innerHTML="";
-  if(m==="wayback"||m==="video"||m==="cctv"||m==="cctvsearch"||m==="lostmedia")hideDetail();
+  if(m==="wayback"||m==="video"||m==="cctv"||m==="cctvsearch"||lmMode)hideDetail();
   $("q").placeholder=m==="wayback"?T("网址 / 域名，或关键词（按主题找站），例如 example.com、音乐")
     :(m==="video"?T("输入关键词搜索 Internet Archive 视频，或粘贴 YouTube / B站 / Vimeo / archive.org 链接导入")
     :(m==="cctv"?T("输入栏目名搜索（如 新闻联播 / 典籍里的中国）；留空按频道/分类/首字母浏览")
     :(m==="cctvsearch"?T("输入节目关键词，搜索央视网官方节目库，例如：典籍里的中国")
-    :(m==="lostmedia"?T("输入失传媒体条目中文名或拼音，例如：广告の小曲 / 芒果不吐皮")
+    :(lmsearch?(m==="lmnew"?T("最新动态：留空看全站最新条目，或输入关键词 + 日期筛选"):T("输入失传媒体条目中文名或拼音，例如：广告の小曲 / 芒果不吐皮"))
     :T("输入中文关键词，例如：民国 画报 / 上海 电影院")))));
   $("notice").innerHTML="";$("aiPane").innerHTML="";$("countChip").textContent="";
   $("tablewrap").innerHTML='<div class="state" id="state" style="text-align:left">'+modeIntro(m)+'</div>'
@@ -2777,6 +2801,9 @@ function setMode(m){
   if(m==="video")videoLoad(1);
   if(m==="cctv")runCctvColumns();
   if(m==="lostmedia")runLostMedia();
+  if(m==="lmtags")runLmTags();
+  if(m==="lmnew")runLmNew();
+  if(m==="lmwatch")runLmWatch();
 }
 $("modeTabs").addEventListener("click",function(e){
   var b=e.target.closest("button[data-cat]");if(!b||b.disabled)return;
@@ -2893,48 +2920,164 @@ function runCctvSearch(){
 }
 function closeLmDlg(){$("lmScrim").classList.remove("open");$("lmDlg").classList.remove("open");}
 $("lmClose").onclick=closeLmDlg;$("lmScrim").onclick=closeLmDlg;
+var LM_GROUP_NAME={bilibili:"B站",youtube:"YouTube",archive:"Internet Archive",cctv:"CCTV",cn_video:"国内视频站",other:"其他链接"};
+function lmFilterQuery(){
+  var tags=[S.lmTag,S.lmStatus].filter(Boolean).join(" ");
+  return "&tags="+encodeURIComponent(tags)
+    +"&author="+encodeURIComponent(S.lmAuthor||"")
+    +"&datefrom="+encodeURIComponent(S.lmFrom||"")
+    +"&dateto="+encodeURIComponent(S.lmTo||"")
+    +"&sort="+encodeURIComponent(S.lmSort||"");
+}
+function lmReadFilters(){
+  if(!$("lmStatus"))return;
+  S.lmStatus=$("lmStatus").value||"";
+  S.lmSort=$("lmSort").value||"";
+  S.lmAuthor=($("lmAuthor").value||"").trim();
+  S.lmFrom=($("lmFrom").value||"").trim();
+  S.lmTo=($("lmTo").value||"").trim();
+}
+function lmWatchToggle(slug,title,el){
+  var node=el||null;
+  var removing=node&&node.textContent.indexOf("已关注")>=0;
+  api("/api/lostmedia/watch",{method:"POST",body:JSON.stringify(removing?{slug:slug,del:"1"}:{slug:slug,title:title||""})}).then(function(d){
+    if(!d||!d.ok)throw new Error((d&&d.message)||"保存失败");
+    toast(d.watched?"已加入关注清单":"已移出关注清单");
+    var el=Array.prototype.slice.call(document.querySelectorAll('[data-lm-watch]')).filter(function(x){return x.dataset.lmWatch===slug;})[0];
+    if(el)el.textContent=d.watched?"已关注":"关注";
+  }).catch(function(e){toast("关注失败："+e.message,true);});
+}
 function showLostMediaEntry(slug){
   $("lmDlgTitle").textContent="失传媒体中文维基 · 条目";
   $("lmDlgBody").innerHTML="正在读取条目…";
   $("lmScrim").classList.add("open");$("lmDlg").classList.add("open");
   api("/api/lostmedia/entry?slug="+encodeURIComponent(slug)).then(function(d){
     if(!d||!d.ok)throw new Error((d&&d.message)||"读取失败");
-    var e=d.entry,links=e.links||[];
+    var e=d.entry,links=e.links||[],cross=d.cross||[],crossMap={};
+    cross.forEach(function(c){crossMap[c.url]=c;});
+    var badges='';
+    if(e.status)badges+='<span class="chip">'+esc(e.status)+'</span> ';
+    if(e.era)badges+='<span class="chip">'+esc(e.era)+'</span> ';
+    (e.tags||[]).slice(0,12).forEach(function(t){
+      badges+='<button class="chip" data-lm-tag="'+esc(t)+'" title="按此标签筛选条目">'+esc(t)+'</button> ';
+    });
     var h='<div style="font-size:14px;font-weight:700;margin-bottom:6px">'+esc(e.title)+'</div>'
+      +'<div style="margin-bottom:8px">'+(badges||'<span style="color:var(--faint);font-size:11px">无标签</span>')+'</div>'
       +'<div style="font-size:11px;color:var(--muted);margin-bottom:10px"><a href="'+esc(e.url)+'" target="_blank" rel="noopener">'+esc(e.url)+'</a></div>'
-      +'<div style="font-size:11.5px;line-height:1.7;color:var(--ink2);border:1px solid var(--line3);border-radius:5px;padding:9px 11px;background:var(--panel2);max-height:180px;overflow:auto">'+esc(e.summary)+'</div>'
-      +'<div style="margin-top:12px;font-size:12px;font-weight:700">正文中的视频链接 · '+links.length+'</div>';
+      +'<div style="font-size:11.5px;line-height:1.7;color:var(--ink2);border:1px solid var(--line3);border-radius:5px;padding:9px 11px;background:var(--panel2);max-height:200px;overflow:auto">'+esc(e.summary)+'</div>'
+      +'<div style="margin-top:11px;display:flex;gap:var(--gap);flex-wrap:wrap;align-items:center">'
+      +'<button class="btn btn-quiet" data-lm-watch="'+esc(e.slug)+'" data-title="'+esc(e.title)+'">'+(d.watched?"已关注":"关注条目")+'</button>'
+      +'<span style="color:var(--muted);font-size:11px">正文中的视频链接 · '+links.length+' 条（勾选后导入，已在库可跳过）</span></div>';
     if(links.length){
-      h+='<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap"><button class="btn btn-primary" data-lm-import-all="'+esc(links.join("\n"))+'">一键导入全部 '+links.length+' 条到视频考古</button></div>'
-        +'<div style="margin-top:8px;font-size:11px;line-height:1.9;word-break:break-all">'
-        +links.map(function(u){return '<div><a href="'+esc(u)+'" target="_blank" rel="noopener">'+esc(u)+'</a></div>';}).join("")+'</div>';
+      var groups=e.groups||{};
+      h+='<div style="margin-top:8px;display:flex;gap:var(--gap);flex-wrap:wrap">'
+        +'<button class="btn btn-primary" data-lm-import-sel="1">导入选中</button>'
+        +'<button class="btn btn-quiet" data-lm-import-all="'+esc(links.join("\n"))+'">导入全部 '+links.length+' 条</button></div>';
+      Object.keys(groups).forEach(function(g){
+        h+='<div style="margin-top:10px;font-size:11.5px;font-weight:700;color:var(--ink2)">'+esc(LM_GROUP_NAME[g]||g)+' · '+groups[g].length+'</div>'
+          +'<div style="margin-top:4px;font-size:11px;line-height:1.9;word-break:break-all">';
+        groups[g].forEach(function(u){
+          var c=crossMap[u]||{};
+          var tag=c.inLibrary?'<span style="color:var(--ok);margin-left:6px">已在库'+(c.status?' / '+esc(c.status):'')+'</span>':'<span style="color:var(--faint);margin-left:6px">未入库</span>';
+          h+='<div><label style="cursor:pointer"><input type="checkbox" class="lm-chk" value="'+esc(u)+'"'+(c.inLibrary?"":" checked")+'> '
+            +'<a href="'+esc(u)+'" target="_blank" rel="noopener">'+esc(u)+'</a>'+tag+'</label></div>';
+        });
+        h+='</div>';
+      });
     }else h+='<div style="color:var(--muted);font-size:11.5px;margin-top:6px">该条目正文未发现可直接解析的视频链接。</div>';
     $("lmDlgBody").innerHTML=h;
   }).catch(function(err){$("lmDlgBody").innerHTML="读取失败："+esc(err.message);});
 }
-function runLostMedia(){
-  var q=($("q").value||"").trim();S.q=q;MODEQ[S.mode]=q;
+function lmRenderSearch(q,isNew){
   $("state").style.display="none";$("grid").style.display="none";$("wbView").style.display="none";
-  var v=$("lmView");v.style.display="";v.innerHTML='<div class="state">正在读取失传媒体中文维基条目索引…</div>';
-  api("/api/lostmedia/search?q="+encodeURIComponent(q)+"&page="+S.page+"&pageSize=24").then(function(d){
+  var v=$("lmView");v.style.display="";v.innerHTML='<div class="state">正在读取失传媒体中文维基…</div>';
+  var url="/api/lostmedia/search?q="+encodeURIComponent(q)+"&page="+S.page+"&pageSize=24"+lmFilterQuery();
+  api(url).then(function(d){
     if(!d||!d.ok)throw new Error((d&&d.message)||"索引读取失败");
-    $("countChip").textContent="共 "+d.total+" 个条目";
+    var active=[S.lmTag,S.lmStatus,S.lmAuthor,S.lmFrom,S.lmTo].filter(Boolean);
+    $("countChip").textContent="共 "+d.total+" 个条目"+(active.length?" · 已筛选":"");
     if(!d.items||!d.items.length){v.innerHTML='<div class="state">没有匹配的条目</div>';$("pager").style.display="none";return;}
     var cards=d.items.map(function(it){
-      var meta=esc(it.slug)+(it.hasChineseTitle?'':' · 拼音条目')+(it.updated?' · '+esc(it.updated.slice(0,10)):'')
-        +(it.comments?' · '+esc(it.comments)+' 评':'');
+      var meta=esc(it.slug);
+      if(it.status)meta='<span class="chip">'+esc(it.status)+'</span> '+meta;
+      if(it.era)meta+=' · '+esc(it.era);
+      if(it.author)meta+=' · '+esc(it.author);
+      if(it.rating)meta+=' · 评分 '+esc(it.rating);
+      if(it.comments)meta+=' · '+esc(it.comments)+' 评';
+      if(it.created&&isNew)meta+=' · 创建 '+esc(it.created.slice(0,10));
+      else if(it.updated)meta+=' · '+esc(it.updated.slice(0,10));
       var ex=it.excerpt?'<div style="font-size:11px;color:var(--muted);line-height:1.55;margin:4px 0 6px">'+esc(it.excerpt.slice(0,150))+'</div>':'';
       return '<div class="lmcard"><div class="lmt">'+esc(it.title)+'</div>'
         +'<div class="lmm">'+meta+'</div>'+ex
-        +'<div class="lma"><button class="btn btn-quiet" data-lm-open="'+esc(it.slug)+'">条目与视频链接</button>'
+        +'<div class="lma"><button class="btn btn-quiet" data-lm-open="'+esc(it.slug)+'">详情与链接比对</button>'
+        +'<button class="btn btn-quiet" data-lm-watch="'+esc(it.slug)+'" data-title="'+esc(it.title)+'">关注</button>'
         +'<a class="btn btn-quiet" href="'+esc(it.url)+'" target="_blank" rel="noopener">打开维基</a></div></div>';
     }).join("");
     v.innerHTML='<div style="padding:10px 14px 0;color:var(--muted);font-size:11px">'
-      +(d.source==="fulltext"?'数据源：失传媒体中文维基数据库全文检索（正文 / 标题 / 标签 / 作者 / 日期）':'数据源：维基官方 sitemap 标题索引（全文服务暂不可用）')
-      +'；点条目可提取正文里的 B站 / YouTube / IA 等视频链接并一键导入拾档。</div>'
+      +(d.source==="fulltext"?'数据源：维基全文库（本地缓存复用，未重复抓取）':'数据源：官方 sitemap 标题索引（全文服务暂不可用）')
+      +'；点「详情与链接比对」可查看状态、年代、标签并只导入未入库的视频链接。</div>'
       +'<div class="lmgrid">'+cards+'</div>';
     S.total=d.total;S.pageSize=24;renderPager();
-  }).catch(function(e){v.innerHTML='<div class="state">维基索引读取失败：'+esc(e.message)+'</div>';});
+  }).catch(function(e){v.innerHTML='<div class="state">维基读取失败：'+esc(e.message)+'</div>';});
+}
+function runLostMedia(){
+  lmReadFilters();
+  var q=($("q").value||"").trim();S.q=q;MODEQ[S.mode]=q;
+  lmRenderSearch(q,false);
+}
+function runLmNew(){
+  lmReadFilters();
+  if(!S.lmSort)S.lmSort="created_desc";
+  if($("lmSort"))$("lmSort").value=S.lmSort;
+  var q=($("q").value||"").trim();S.q=q;MODEQ[S.mode]=q;
+  lmRenderSearch(q,true);
+}
+function runLmTags(){
+  $("state").style.display="none";$("grid").style.display="none";$("wbView").style.display="none";
+  var v=$("lmView");v.style.display="";v.innerHTML='<div class="state">正在读取标签云…</div>';
+  api("/api/lostmedia/tags").then(function(d){
+    if(!d||!d.ok)throw new Error((d&&d.message)||"标签云读取失败");
+    var h='<div style="padding:10px 14px 0;color:var(--muted);font-size:11px">标签云缓存 24 小时；点任一标签进入条目检索，组合上方状态与日期筛选。</div><div class="lmgrid">';
+    (d.groups||[]).forEach(function(g){
+      h+='<div class="lmcard"><div class="lmt">'+esc(g.group)+' · '+g.tags.length+'</div>'
+        +'<div style="display:flex;gap:var(--gap-sm);flex-wrap:wrap;margin-top:8px">'
+        +g.tags.map(function(t){return '<button class="chip" data-lm-tag="'+esc(t)+'">'+esc(t)+'</button>';}).join("")
+        +'</div></div>';
+    });
+    v.innerHTML=h+'</div>';
+    $("pager").style.display="none";$("countChip").textContent=(d.groups||[]).reduce(function(a,g){return a+g.tags.length;},0)+" 个标签";
+  }).catch(function(e){v.innerHTML='<div class="state">标签云读取失败：'+esc(e.message)+'</div>';});
+}
+function runLmWatch(){
+  $("state").style.display="none";$("grid").style.display="none";$("wbView").style.display="none";
+  var v=$("lmView");v.style.display="";v.innerHTML='<div class="state">正在读取关注清单…</div>';
+  api("/api/lostmedia/watch").then(function(d){
+    if(!d||!d.ok)throw new Error((d&&d.message)||"读取失败");
+    var items=d.items||[];
+    $("countChip").textContent="关注 "+items.length+" 条";
+    if(!items.length){v.innerHTML='<div class="state">关注清单为空。在条目检索或详情里点「关注」加入，可写备注、标复查状态，纯本地保存零外网流量。</div>';$("pager").style.display="none";return;}
+    var rows=items.map(function(w){
+      return '<div class="lmcard"><div class="lmt">'+esc(w.title||w.slug)+'</div>'
+        +'<div class="lmm">'+esc(w.state||"待复核")+' · 加入 '+esc((w.addedAt||"").slice(0,10))
+        +(w.checkedAt?' · 复查 '+esc(w.checkedAt.slice(0,10)):'')+'</div>'
+        +(w.note?'<div style="font-size:11px;color:var(--ink2);line-height:1.55;margin:4px 0 6px">'+esc(w.note)+'</div>':'')
+        +'<div class="lma"><button class="btn btn-quiet" data-lm-open="'+esc(w.slug)+'">查看详情</button>'
+        +'<button class="btn btn-quiet" data-lm-watch-check="'+esc(w.slug)+'">标已复核</button>'
+        +'<button class="btn btn-quiet" data-lm-watch-note="'+esc(w.slug)+'">写备注</button>'
+        +'<button class="btn btn-quiet" data-lm-watch-del="'+esc(w.slug)+'">移除</button></div></div>';
+    }).join("");
+    v.innerHTML='<div style="padding:10px 14px 0;color:var(--muted);font-size:11px">本地关注与待复核队列；点击「标已复核」记录复查时间，不请求维基。</div><div class="lmgrid">'+rows+'</div>';
+    $("pager").style.display="none";
+  }).catch(function(e){v.innerHTML='<div class="state">关注清单读取失败：'+esc(e.message)+'</div>';});
+}
+function lmWatchAction(slug,act){
+  var body={slug:slug};
+  if(act==="check")body.check="1";
+  if(act==="note"){var note=window.prompt("备注（可写寻回线索、待查方向）：","");if(note===null)return;body.note=note;}
+  api("/api/lostmedia/watch",{method:"POST",body:JSON.stringify(body)}).then(function(d){
+    if(!d||!d.ok)throw new Error((d&&d.message)||"保存失败");
+    toast(act==="note"?"备注已保存":"已记录复查");runLmWatch();
+  }).catch(function(e){toast("保存失败："+e.message,true);});
 }
 document.addEventListener("click",function(e){
   var b=e.target.closest("[data-cc-import]");if(b){shidangImport([b.dataset.ccImport]);return;}
@@ -2943,11 +3086,43 @@ document.addEventListener("click",function(e){
   }
   b=e.target.closest("[data-lm-open]");if(b){showLostMediaEntry(b.dataset.lmOpen);return;}
   b=e.target.closest("[data-lm-import-all]");if(b){shidangImport(b.dataset.lmImportAll.split("\n"));closeLmDlg();return;}
+  b=e.target.closest("[data-lm-import-sel]");if(b){
+    var picked=Array.prototype.slice.call($("lmDlgBody").querySelectorAll(".lm-chk:checked")).map(function(c){return c.value;});
+    if(!picked.length){toast("先勾选要导入的链接");return;}
+    shidangImport(picked);closeLmDlg();return;
+  }
+  b=e.target.closest("[data-lm-watch]");if(b){lmWatchToggle(b.dataset.lmWatch,b.dataset.title,b);return;}
+  b=e.target.closest("[data-lm-tag]");if(b){
+    S.lmTag=b.dataset.lmTag;S.lmStatus="";S.lmAuthor="";S.lmFrom="";S.lmTo="";S.lmSort="";
+    setMode("lostmedia");$("q").value="";S.q="";S.page=1;
+    if($("lmStatus")){$("lmStatus").value="";$("lmSort").value="";$("lmAuthor").value="";$("lmFrom").value="";$("lmTo").value="";}
+    closeLmDlg();runLostMedia();toast("已按标签筛选："+S.lmTag);return;
+  }
+  b=e.target.closest("[data-lm-watch-check],[data-lm-watch-note]");if(b){
+    lmWatchAction(b.dataset.lmWatchCheck||b.dataset.lmWatchNote,b.dataset.lmWatchCheck?"check":"note");return;
+  }
+  b=e.target.closest("[data-lm-watch-del]");if(b){
+    api("/api/lostmedia/watch",{method:"POST",body:JSON.stringify({slug:b.dataset.lmWatchDel,del:"1"})}).then(function(){
+      toast("已移除");runLmWatch();
+    });return;
+  }
 });
 
 /* ---------------- toolbar ---------------- */
 $("btnSearch").onclick=function(){run("normal");};
 $("btnAi").onclick=function(){run("ai");};
+["lmStatus","lmSort","lmAuthor","lmFrom","lmTo"].forEach(function(id){
+  var el=$(id);if(!el)return;
+  el.addEventListener("change",function(){lmReadFilters();S.page=1;if(S.mode==="lostmedia"||S.mode==="lmnew")run("normal");});
+  if(el.tagName==="INPUT")el.addEventListener("keydown",function(e){
+    if(e.key==="Enter"){e.preventDefault();lmReadFilters();S.page=1;run("normal");}
+  });
+});
+if($("lmClear"))$("lmClear").onclick=function(){
+  S.lmTag="";S.lmStatus="";S.lmSort=S.mode==="lmnew"?"created_desc":"";S.lmAuthor="";S.lmFrom="";S.lmTo="";
+  ["lmStatus","lmSort","lmAuthor","lmFrom","lmTo"].forEach(function(id){if($(id))$(id).value=S.lmSort&&id==="lmSort"?S.lmSort:"";});
+  S.page=1;run("normal");
+};
 $("q").addEventListener("input",function(){S.q=this.value.trim();MODEQ[S.mode]=this.value;});
 $("q").addEventListener("keydown",function(e){
   if(e.key==="Enter"){e.preventDefault();run(e.ctrlKey||e.metaKey?"ai":"normal");}
@@ -3922,7 +4097,8 @@ api("/api/meta").then(function(m){
   setMode("home");
   var qp=new URLSearchParams(location.search).get("q");
   var mp=new URLSearchParams(location.search).get("mode");
-  if(mp==="wayback"||mp==="archive"||mp==="video"||mp==="cctv"||mp==="cctvsearch"||mp==="lostmedia") setMode(mp);
+  if(mp==="wayback"||mp==="archive"||mp==="video"||mp==="cctv"||mp==="cctvsearch"
+     ||mp==="lostmedia"||mp==="lmtags"||mp==="lmnew"||mp==="lmwatch") setMode(mp);
   if(qp){ if(S.mode==="home")setMode("archive"); $("q").value=qp;S.q=qp;MODEQ[S.mode]=qp;run(S.mode==="wayback"?"wayback":"normal"); }
 }).catch(function(){setMode("home");setStatus('<span class="dot off"></span>本地服务未响应');});
 
