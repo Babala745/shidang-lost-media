@@ -69,7 +69,6 @@ a:hover{text-decoration:underline}
 }
 #modeTabs .cat-btn:hover{background:var(--paper2);color:var(--ink)}
 #modeTabs .cat-btn[aria-selected="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--ink);font-weight:700}
-#modeTabs .cat-btn .cico{font-size:13px}
 #modeTabs .cat-btn.cat-more{margin-left:14px;padding-left:14px;border-left:2px solid var(--line3)}
 #modeTabs .cat-add{opacity:.5;cursor:default}
 .subbar{
@@ -1006,13 +1005,13 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
 
 /* 分类工作台：加一类只需在 CATEGORIES 追加一项并登记 MODE_CAT */
 var CATEGORIES=[
-  {id:"ia",name:"互联网档案馆类",icon:"📚",desc:"Internet Archive 馆藏检索与 Wayback 历史快照，覆盖旧书刊、画报、音视频与消失的网站。",
+  {id:"ia",name:"互联网档案馆类",desc:"Internet Archive 馆藏检索与 Wayback 历史快照，覆盖旧书刊、画报、音视频与消失的网站。",
    modes:[{id:"archive",name:"档案检索"},{id:"wayback",name:"网页回溯"}],def:"archive"},
-  {id:"video",name:"视频考古类",icon:"🎬",desc:"视频链接入库、可用性检查、证据链与媒体下载；BiliPlus 失效元数据恢复、 IA / CCTV 节目搜索。",
+  {id:"video",name:"视频考古类",desc:"视频链接入库、可用性检查、证据链与媒体下载；BiliPlus 失效元数据恢复、 IA / CCTV 节目搜索。",
    modes:[{id:"video",name:"视频库 / 搜索"}],def:"video"},
-  {id:"cctv",name:"CCTV 节目库",icon:"📺",desc:"仿央视官网「栏目大全」的频道 / 分类 / 首字母三维浏览，加栏目名搜索、最新一期一键导入与历史节目回溯。",
+  {id:"cctv",name:"CCTV 节目库",desc:"仿央视官网「栏目大全」的频道 / 分类 / 首字母三维浏览，加栏目名搜索、最新一期一键导入与历史节目回溯。",
    modes:[{id:"cctv",name:"栏目大全"},{id:"cctvsearch",name:"节目搜索"}],def:"cctv"},
-  {id:"lostmedia",name:"失传媒体维基",icon:"🕵",desc:"联动失传媒体中文维基：条目索引、中文标题检索、正文视频链接一键导入拾档证据链。",
+  {id:"lostmedia",name:"失传媒体维基",desc:"联动失传媒体中文维基：条目索引、中文标题检索、正文视频链接一键导入拾档证据链。",
    modes:[{id:"lostmedia",name:"条目索引"}],def:"lostmedia"}
 ];
 var MODE_CAT={archive:"ia",wayback:"ia",video:"video",cctv:"cctv",cctvsearch:"cctv",lostmedia:"lostmedia"};
@@ -1640,7 +1639,7 @@ function renderArchive(d){
     var parts=[];
     if(d.notice)parts.push(esc(d.notice));
     if(d.variants&&d.variants.length)parts.push("已用变体："+d.variants.map(esc).join(" / "));
-    return parts.length?("⚠ "+parts.join(" · ")):"";
+    return parts.length?("注意："+parts.join(" · ")):"";
   })();
 
   if(!S.items.length){
@@ -1910,7 +1909,7 @@ function videoLoad(page,q){
   }).catch(function(e){
     if(my!==videoSeq)return;
     setStatus('<span class="dot off"></span>视频库读取失败');
-    $("notice").innerHTML="⚠ "+esc(e.message);
+    $("notice").innerHTML="注意："+esc(e.message);
   });
 }
 function videoSearch(q,page){
@@ -1933,7 +1932,7 @@ function renderVideoSearch(d,q){
   if($("grid"))$("grid").style.display="none";
   if($("state"))$("state").style.display="none";
   if($("pager"))$("pager").style.display="none";
-  $("notice").innerHTML=d&&d.notice?("⚠ "+esc(d.notice)):"";
+  $("notice").innerHTML=d&&d.notice?("注意："+esc(d.notice)):"";
   if(!items.length){
     vv.style.display="";
     vv.innerHTML='<div class="state"><h3>没有搜到视频</h3><p>当前公开搜索源为 Internet Archive 馆藏视频。可以换个关键词，或直接粘贴视频链接导入。</p></div>';
@@ -2645,13 +2644,13 @@ $("wbExport").onclick=function(){
 function homeCards(){
   return '<div style="padding:0 20px 4px;color:var(--muted);font-size:11.5px">按类别进入工作区；每类下再用对应功能。顶部可随时切换，后续新增分类只需在 CATEGORIES 追加一项。</div>'
     +'<div class="homegrid">'
-    +CATEGORIES.map(function(c){
+    +CATEGORIES.map(function(c,i){
       return '<div class="homecard" data-cat="'+esc(c.id)+'">'
-        +'<div class="hci">'+c.icon+'</div><div class="hct">'+esc(c.name)+'</div>'
+        +'<div class="hci" style="font:11px/1 var(--mono);color:var(--faint)">'+String(i+1).padStart(2,"0")+'</div><div class="hct">'+esc(c.name)+'</div>'
         +'<div class="hcd">'+esc(c.desc)+'</div>'
         +'<div class="hcf">'+c.modes.map(function(m){return esc(m.name);}).join(' · ')+' &nbsp;→</div></div>';
     }).join("")
-    +'<div class="homecard add"><div><div style="font-size:20px">＋</div>'
+    +'<div class="homecard add"><div><div style="font:18px/1 var(--mono);color:var(--faint)">＋</div>'
     +'<div style="margin-top:6px;font-size:12.5px">待扩展分类</div>'
     +'<div style="font-size:10.5px;margin-top:4px">CATEGORIES 追加一项即可接入</div></div></div></div>';
 }
@@ -2664,7 +2663,7 @@ function modeIntro(m){
   if(m==="wayback"){
     return '<div style="display:grid;grid-template-columns:1fr;gap:10px;max-width:720px">'
       +'<div style="border:1px solid var(--line2);border-radius:6px;padding:14px 16px;background:var(--panel2)">'
-      +cap("⏪ "+T("网页回溯"))
+      +cap(T("网页回溯"))
       +desc(T("输入域名或网址，查它在 Wayback Machine 里的全部历史快照：什么时候上线、改过多少版、什么时候消失。支持按主题找站、年份区间、文件类型筛选，发现快照可一键存 HTML 或直接下载。"))
       +chips([[T("查 example.com 的历史"),"example.com"],[T("查 bilibili.com 的历史"),"https://www.bilibili.com"],[T("按主题找站：音乐"),"音乐"],[T("案例：土豆域名史前"),"@notable"]])
       +feats([T("快照哨兵监控"),T("AI 解析筛选"),T("快照对比"),T("存 HTML")])
@@ -2673,7 +2672,7 @@ function modeIntro(m){
   if(m==="archive"){
     return '<div style="display:grid;grid-template-columns:1fr;gap:10px;max-width:720px">'
       +'<div style="border:1px solid var(--line2);border-radius:6px;padding:14px 16px;background:var(--panel2)">'
-      +cap("📚 "+T("档案检索"))
+      +cap(T("档案检索"))
       +desc(T("用中文检索 Internet Archive 的海量馆藏（元数据 + OCR 全文）：旧报纸、画报、书刊、录音、影片；支持简繁变体、跨语言召回与 AI 辅助理解。"))
       +chips([[T("搜「民国 画报」"),"民国 画报"],[T("搜「上海 电影院」"),"上海 电影院"],[T("搜「自然灾害 老照片」"),"自然灾害 老照片"]])
       +feats([T("AI 辅助检索"),T("筛选/分面"),T("合并版本"),T("线索板/收藏")])
@@ -2681,7 +2680,7 @@ function modeIntro(m){
   }
   return '<div style="display:grid;grid-template-columns:1fr;gap:10px;max-width:720px">'
     +'<div style="border:1px solid var(--line2);border-radius:6px;padding:14px 16px;background:var(--panel2)">'
-    +cap("🎬 "+T("视频考古"))
+    +cap(T("视频考古"))
     +desc(T("把视频链接变成带证据链的档案：导入 YouTube / B站 / 优酷 / archive.org 等链接（支持整段分享文本与 b23 等短链），检查可用性、登记 Wayback 历史与人工证据、导出报告；也可直接搜索 IA 馆藏视频。"))
     +chips([[T("搜 IA 视频「音乐」"),"音乐"],[T("搜 CCTV 节目库：典籍里的中国"),"典籍里的中国"],[T("浏览本地视频库"),"_lib_"],[T("打开知名案例"),"@notable"]])
     +feats([T("链接导入"),T("状态检查"),T("证据登记"),T("存档页面"),T("批量导入"),T("导出报告")])
@@ -2690,14 +2689,14 @@ function modeIntro(m){
 function renderCats(curCat){
   $("modeTabs").innerHTML=CATEGORIES.map(function(c,i){
     return '<button role="tab" class="cat-btn'+(i>=2?" cat-more":"")+'" data-cat="'+esc(c.id)+'" aria-selected="'+(c.id===curCat?"true":"false")+'">'
-      +'<span class="cico">'+c.icon+'</span><span>'+esc(c.name)+'</span></button>';
+      +'<span>'+esc(c.name)+'</span></button>';
   }).join("")+'<button class="cat-btn cat-add" disabled title="分类由 CATEGORIES 数据驱动，可继续扩展">＋</button>';
 }
 function renderSubTabs(cat,curMode){
   var c=CATEGORIES.filter(function(x){return x.id===cat;})[0];
   if(!c){$("subBar").style.display="none";return;}
   $("subBar").style.display="flex";
-  $("catCrumb").textContent=c.icon+" "+c.name;
+  $("catCrumb").textContent=c.name;
   $("subTabs").innerHTML=c.modes.length>1?c.modes.map(function(m){
     return '<button data-mode="'+esc(m.id)+'" class="'+(m.id===curMode?"on":"")+'">'+esc(m.name)+'</button>';
   }).join(""):"";
