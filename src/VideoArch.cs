@@ -518,10 +518,16 @@ namespace ShiDang
                 return true;
             }
 
-            // 其他：仅记录 URL
-            canonicalUrl = raw;
+            // 其他：仅记录 URL（要求确实像域名，否则判为无法解析）
+            Uri uu;
+            if (!Uri.TryCreate(raw, UriKind.Absolute, out uu) || uu.Host.IndexOf('.') < 0)
+            {
+                platform = "web"; platformVideoId = ""; canonicalUrl = "";
+                return false;
+            }
+            canonicalUrl = uu.ToString();
             platform = "web";
-            platformVideoId = ShortHash(raw);
+            platformVideoId = ShortHash(canonicalUrl);
             return true;
         }
 
@@ -964,19 +970,25 @@ namespace ShiDang
             });
         }
 
-        async Task HandleVideoImport(HttpListenerContext ctx)
+        internal sealed class ImportOutcome
         {
-            var store = VideoDb();
-            if (!store.Ready) { SendJson(ctx, new { ok = false, message = "视频库不可用：" + (store.LastError ?? "") }, 500); return; }
-            var d = Json.Obj(Body(ctx)) ?? new Dictionary<string, object>();
-            var url = Json.S(d, "url").Trim();
-            if (url.Length == 0) { SendJson(ctx, new { ok = false, message = "缺少链接" }, 400); return; }
+            public bool Ok;
+            public string Message = "";
+            public string Id = "";
+            public string Title = "";
+            public string Platform = "";
+            public string Status = "";
+            public string Url = "";
+        }
+
+        // 导入单条链接（同步）：解析 → 抓元数据 → 入库 → 登记证据/资产
+        ImportOutcome ImportOneUrl(VideoStore store, string url)
+        {
+            var o = new ImportOutcome { Url = url };
+            if (string.IsNullOrWhiteSpace(url)) { o.Message = "链接为空"; return o; }
             string platform, vid, canonical;
-            if (!VideoLinks.TryParse(url, out platform, out vid, out canonical))
-            {
-                SendJson(ctx, new { ok = false, message = "无法解析链接" }, 400); return;
-            }
-            var meta = await Task.Run(() => VideoMeta.Fetch(platform, vid, canonical)).ConfigureAwait(false);
+            if (!VideoLinks.TryParse(url, out platform, out vid, out canonical)) { o.Message = "无法解析链接"; return o; }
+            var meta = VideoMeta.Fetch(platform, vid, canonical);
             var rec = store.Upsert(new VideoRec
             {
                 Platform = platform, PlatformVideoId = vid, CanonicalUrl = canonical,
@@ -1005,8 +1017,69 @@ namespace ShiDang
             AddWaybackEvidence(store, rec.Id, canonical, platform);
             store.AddAvailability(rec.Id, meta.Status, meta.Method, meta.ErrorCode, ev.Id);
             var fresh = store.Load(rec.Id);
-            SendJson(ctx, new { ok = true, video = VideoJson(fresh), availability = store.AvailabilityHistory(rec.Id).Select(AvailabilityJson).FirstOrDefault() });
+            o.Ok = true; o.Id = fresh.Id; o.Title = fresh.Title; o.Platform = fresh.Platform; o.Status = fresh.Status;
+            return o;
         }
+
+        async Task HandleVideoImport(HttpListenerContext ctx)
+        {
+            var store = VideoDb();
+            if (!store.Ready) { SendJson(ctx, new { ok = false, message = "视频库不可用：" + (store.LastError ?? "") }, 500); return; }
+            var d = Json.Obj(Body(ctx)) ?? new Dictionary<string, object>();
+            var url = Json.S(d, "url").Trim();
+            if (url.Length == 0) { SendJson(ctx, new { ok = false, message = "缺少链接" }, 400); return; }
+            var o = await Task.Run(() => ImportOneUrl(store, url)).ConfigureAwait(false);
+            if (!o.Ok) { SendJson(ctx, new { ok = false, message = o.Message }, 400); return; }
+            var fresh = store.Load(o.Id);
+            SendJson(ctx, new { ok = true, video = VideoJson(fresh), availability = store.AvailabilityHistory(o.Id).Select(AvailabilityJson).FirstOrDefault() });
+        }
+
+        // 批量导入：接受 urls 数组或 text 多行文本
+        async Task HandleVideoImportMany(HttpListenerContext ctx)
+        {
+            var store = VideoDb();
+            if (!store.Ready) { SendJson(ctx, new { ok = false, message = "视频库不可用：" + (store.LastError ?? "") }, 500); return; }
+            var d = Json.Obj(Body(ctx)) ?? new Dictionary<string, object>();
+            var urls = new List<string>();
+            var text = Json.S(d, "text");
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                foreach (var line in text.Replace("\r", "").Split('\n'))
+                {
+                    var t = line.Trim();
+                    if (t.Length > 0 && !t.StartsWith("#", StringComparison.Ordinal)) urls.Add(t);
+                }
+            }
+            else
+            {
+                var arr = Json.A(d, "urls");
+                if (arr != null)
+                    foreach (var x in arr)
+                    {
+                        var t = Convert.ToString(x).Trim();
+                        if (t.Length > 0) urls.Add(t);
+                    }
+            }
+            if (urls.Count == 0) { SendJson(ctx, new { ok = false, message = "没有可导入的链接" }, 400); return; }
+            if (urls.Count > 50) urls = urls.GetRange(0, 50);
+
+            var results = await Task.Run(() =>
+            {
+                var list = new List<object>();
+                foreach (var u in urls)
+                {
+                    ImportOutcome o;
+                    try { o = ImportOneUrl(store, u); }
+                    catch (Exception ex) { o = new ImportOutcome { Url = u, Message = ex.Message }; }
+                    list.Add(new { url = u, ok = o.Ok, id = o.Id, title = o.Title, platform = o.Platform, status = o.Status, message = o.Message });
+                    Thread.Sleep(200); // 避免连续请求过快
+                }
+                return list;
+            }).ConfigureAwait(false);
+
+            SendJson(ctx, new { ok = true, total = urls.Count, results = results });
+        }
+
 
         async Task HandleVideoCheck(HttpListenerContext ctx)
         {
@@ -1026,6 +1099,176 @@ namespace ShiDang
             AddWaybackEvidence(store, v.Id, v.CanonicalUrl, v.Platform);
             var av = store.AddAvailability(v.Id, meta.Status, meta.Method, meta.ErrorCode, ev.Id);
             SendJson(ctx, new { ok = true, video = VideoJson(store.Load(v.Id)), availability = AvailabilityJson(av) });
+        }
+
+        static string CsvCell(string s)
+        {
+            if (s == null) s = "";
+            s = s.Replace("\r", " ").Replace("\n", " ");
+            if (s.IndexOf(',') >= 0 || s.IndexOf('"') >= 0 || s.IndexOf(';') >= 0)
+                return "\"" + s.Replace("\"", "\"\"") + "\"";
+            return s;
+        }
+
+        // 导出：format=json|csv|md，可选 id（单条）；带证据/资产/哈希清单
+        void HandleVideoExport(HttpListenerContext ctx)
+        {
+            var store = VideoDb();
+            if (!store.Ready) { SendJson(ctx, new { ok = false, message = "视频库不可用" }, 500); return; }
+            var format = QS(ctx, "format", "json").Trim().ToLowerInvariant();
+            var id = QS(ctx, "id").Trim();
+            var ids = new List<string>();
+            if (id.Length > 0)
+            {
+                if (store.Load(id) == null) { SendJson(ctx, new { ok = false, message = "未找到该视频" }, 404); return; }
+                ids.Add(id);
+            }
+            else
+            {
+                int total;
+                foreach (var v in store.List("", 1, 500, out total)) ids.Add(v.Id);
+            }
+            var videos = new List<VideoRec>();
+            foreach (var vid in ids) { var v = store.Load(vid); if (v != null) videos.Add(v); }
+
+            if (format == "csv")
+            {
+                var sb = new StringBuilder();
+                sb.AppendLine("id,platform,platformVideoId,title,creatorName,publishedAt,durationSeconds,status,lastCheckedAt,evidenceCount,assetCount,canonicalUrl");
+                foreach (var v in videos)
+                    sb.AppendLine(string.Join(",", new[] {
+                        CsvCell(v.Id), CsvCell(v.Platform), CsvCell(v.PlatformVideoId), CsvCell(v.Title),
+                        CsvCell(v.CreatorName), CsvCell(v.PublishedAt), v.DurationSeconds.ToString(CultureInfo.InvariantCulture),
+                        CsvCell(v.Status), CsvCell(v.LastCheckedAt),
+                        v.EvidenceCount.ToString(CultureInfo.InvariantCulture), v.AssetCount.ToString(CultureInfo.InvariantCulture),
+                        CsvCell(v.CanonicalUrl) }));
+                SendText(ctx, sb.ToString(), "text/csv; charset=utf-8");
+                return;
+            }
+
+            if (format == "md")
+            {
+                var sb = new StringBuilder();
+                sb.AppendLine("# 拾档 · 视频考古报告");
+                sb.AppendLine();
+                sb.AppendLine("生成时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+                sb.AppendLine("条目数：" + videos.Count);
+                sb.AppendLine();
+                sb.AppendLine("> 说明：状态来自平台公开接口或页面 HTTP 响应；网络失败与 403 一律记为「未知」，不作为已删除的证据。");
+                var n = 0;
+                foreach (var v in videos)
+                {
+                    n++;
+                    sb.AppendLine();
+                    sb.AppendLine("## " + n + ". " + (string.IsNullOrEmpty(v.Title) ? v.PlatformVideoId : v.Title));
+                    sb.AppendLine();
+                    sb.AppendLine("- 平台：" + (v.Platform ?? ""));
+                    sb.AppendLine("- 链接：" + (v.CanonicalUrl ?? ""));
+                    if (!string.IsNullOrEmpty(v.CreatorName)) sb.AppendLine("- 作者：" + v.CreatorName);
+                    if (!string.IsNullOrEmpty(v.PublishedAt)) sb.AppendLine("- 发布时间：" + v.PublishedAt);
+                    if (v.DurationSeconds > 0) sb.AppendLine("- 时长：" + v.DurationSeconds + " 秒");
+                    sb.AppendLine("- 当前状态：" + (string.IsNullOrEmpty(v.Status) ? "未检查" : v.Status) + (string.IsNullOrEmpty(v.LastCheckedAt) ? "" : ("（" + v.LastCheckedAt + "）")));
+                    var evs = store.EvidenceList(v.Id);
+                    if (evs.Count > 0)
+                    {
+                        sb.AppendLine();
+                        sb.AppendLine("### 证据（" + evs.Count + "）");
+                        foreach (var e in evs)
+                            sb.AppendLine("- [" + (e.Reliability ?? "") + "] " + (e.CapturedAt ?? "") + " · " + (e.EvidenceType ?? "") + " · " + (e.Notes ?? "") + (string.IsNullOrEmpty(e.SourceUrl) ? "" : (" <" + e.SourceUrl + ">")));
+                    }
+                    var assets = store.Assets(v.Id);
+                    if (assets.Count > 0)
+                    {
+                        sb.AppendLine();
+                        sb.AppendLine("### 资料（" + assets.Count + "）");
+                        foreach (var a in assets)
+                            sb.AppendLine("- " + (a.AssetType ?? "") + " · 许可 " + (a.PermissionStatus ?? "") + " · " + (a.OriginalUrl ?? "") + (string.IsNullOrEmpty(a.SHA256) ? "" : (" · sha256=" + a.SHA256)));
+                    }
+                }
+                SendText(ctx, sb.ToString(), "text/markdown; charset=utf-8");
+                return;
+            }
+
+            // json：完整结构化
+            var payload = new List<object>();
+            foreach (var v in videos)
+            {
+                payload.Add(new
+                {
+                    video = VideoJson(v),
+                    availability = store.AvailabilityHistory(v.Id).Select(AvailabilityJson).ToList(),
+                    evidence = store.EvidenceList(v.Id).Select(EvidenceJson).ToList(),
+                    assets = store.Assets(v.Id).Select(AssetJson).ToList()
+                });
+            }
+            SendText(ctx, Json.Encode(new { ok = true, generatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), count = videos.Count, items = payload }), "application/json; charset=utf-8");
+        }
+
+        // 自检：不访问网络，验证链接解析 / CSV 转义 / 数据库写入与去重
+        internal static int RunSelfTest(string[] args)
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "shidang-selftest-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            var lines = new List<string>();
+            var fails = 0;
+            Action<string, bool> check = delegate(string name, bool ok)
+            {
+                lines.Add((ok ? "PASS " : "FAIL ") + name);
+                if (!ok) fails++;
+            };
+            try
+            {
+                Directory.CreateDirectory(dir);
+                string p, v, c;
+                check("parse youtube watch", VideoLinks.TryParse("https://www.youtube.com/watch?v=dQw4w9WgXcQ", out p, out v, out c) && p == "youtube" && v == "dQw4w9WgXcQ");
+                check("parse youtu.be", VideoLinks.TryParse("https://youtu.be/dQw4w9WgXcQ", out p, out v, out c) && p == "youtube" && v == "dQw4w9WgXcQ");
+                check("parse bilibili BV", VideoLinks.TryParse("https://www.bilibili.com/video/BV1GJ411x7h7", out p, out v, out c) && p == "bilibili" && v == "BV1GJ411x7h7");
+                check("parse bilibili av", VideoLinks.TryParse("https://www.bilibili.com/video/av80433022", out p, out v, out c) && p == "bilibili" && v == "av80433022");
+                check("parse vimeo", VideoLinks.TryParse("https://vimeo.com/123456789", out p, out v, out c) && p == "vimeo" && v == "123456789");
+                check("parse archive.org", VideoLinks.TryParse("https://archive.org/details/scoundrel_or_tankman", out p, out v, out c) && p == "internetarchive" && v == "scoundrel_or_tankman");
+                check("parse unknown -> web", VideoLinks.TryParse("https://example.com/page", out p, out v, out c) && p == "web" && v.Length > 0);
+                check("parse junk rejected", !VideoLinks.TryParse("not-a-url", out p, out v, out c));
+                check("csv plain", CsvCell("abc") == "abc");
+                check("csv comma", CsvCell("a,b") == "\"a,b\"");
+                check("csv quote", CsvCell("a\"b") == "\"a\"\"b\"");
+                check("csv newline flattened", CsvCell("a\nb") == "a b");
+
+                var store = new VideoStore(dir);
+                check("store ready", store.Ready);
+                if (!store.Ready)
+                    lines.Add("  store error: " + store.LastError);
+                else
+                {
+                    var rec = store.Upsert(new VideoRec { Platform = "youtube", PlatformVideoId = "abc12345678", CanonicalUrl = "https://www.youtube.com/watch?v=abc12345678", Title = "T1" });
+                    check("store insert", rec != null && rec.Id.Length > 0);
+                    var again = store.Upsert(new VideoRec { Platform = "youtube", PlatformVideoId = "abc12345678", CanonicalUrl = "https://www.youtube.com/watch?v=abc12345678", Title = "T1-updated" });
+                    check("store dedupe same id", again != null && again.Id == rec.Id && again.Title == "T1-updated");
+                    int total;
+                    var all = store.List("", 1, 50, out total);
+                    check("store list total 1", total == 1 && all.Count == 1);
+                    store.AddEvidence(new VideoEvidenceRec { VideoId = rec.Id, EvidenceType = "page_url", SourceUrl = rec.CanonicalUrl, CapturedAt = "", Notes = "selftest", Reliability = "user_input" });
+                    var evs = store.EvidenceList(rec.Id);
+                    check("evidence roundtrip", evs.Count == 1 && evs[0].EvidenceType == "page_url" && evs[0].Notes == "selftest");
+                    check("has evidence", store.HasEvidence(rec.Id, "page_url", rec.CanonicalUrl));
+                    store.AddAsset(new VideoAssetRec { VideoId = rec.Id, AssetType = "Thumbnail", OriginalUrl = "https://example.com/t.jpg", PermissionStatus = "Unknown" });
+                    check("asset roundtrip", store.Assets(rec.Id).Count == 1);
+                    check("has asset", store.HasAsset(rec.Id, "Thumbnail", "https://example.com/t.jpg"));
+                    var av = store.AddAvailability(rec.Id, "Available", "oembed", "", "");
+                    check("availability add", av != null && av.Status == "Available");
+                    check("availability history", store.AvailabilityHistory(rec.Id).Count == 1);
+                }
+            }
+            catch (Exception ex)
+            {
+                lines.Add("ERROR " + ex.GetType().Name + ": " + ex.Message);
+                fails++;
+            }
+            var summary = fails == 0 ? ("SELFTEST OK (" + (lines.Count - 1) + " checks)") : ("SELFTEST FAILED (" + fails + " failures / " + (lines.Count - 1) + " checks)");
+            lines.Add(summary);
+            var summaryFile = Path.Combine(dir, "selftest.txt");
+            try { File.WriteAllText(summaryFile, string.Join(Environment.NewLine, lines), Encoding.UTF8); } catch { }
+            foreach (var l in lines) { try { Console.WriteLine(l); } catch { } }
+            try { Console.WriteLine("result file: " + summaryFile); } catch { }
+            return fails == 0 ? 0 : 1;
         }
     }
 }

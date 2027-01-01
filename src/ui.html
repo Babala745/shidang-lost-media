@@ -661,6 +661,14 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
     <span class="lbl">视频考古</span>
     <button class="btn" id="videoImport" title="粘贴视频链接（YouTube / B站 / Vimeo 等），读取公开元数据并入库">导入链接…</button>
     <button class="btn btn-quiet" id="videoRefresh" title="重新读取本地视频库">刷新库</button>
+    <button class="btn btn-quiet" id="videoBatch" title="一次粘贴多条链接导入">批量导入…</button>
+    <span class="sep"></span>
+    <select class="mini" id="videoExportFmt" title="导出格式">
+      <option value="csv">导出 CSV</option>
+      <option value="json">导出 JSON</option>
+      <option value="md">导出 Markdown</option>
+    </select>
+    <button class="btn btn-quiet" id="videoExportGo" title="导出当前视频库">导出</button>
     <span class="lbl" id="videoHint" style="color:var(--faint)">粘贴链接点「导入链接」入库；输入关键词则搜 Internet Archive 视频；清空后点「刷新库」看本地库</span>
   </div>
 
@@ -867,6 +875,19 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
 <div class="dialog" id="pickDlg" style="width:min(420px,92vw)">
   <header><b>加入线索板</b><button class="iconbtn" id="pickClose" title="关闭">✕</button></header>
   <div class="body" id="pickBody" style="padding:8px 0"></div>
+</div>
+
+<div class="scrim" id="vimpScrim"></div>
+<div class="dialog" id="vimpDlg" style="width:min(560px,94vw)">
+  <header><b>批量导入视频链接</b><button class="iconbtn" id="vimpClose" title="关闭">✕</button></header>
+  <div class="body">
+    <div class="hint">每行一个链接，以 # 开头的行会被忽略。支持 YouTube / Vimeo / B站 / archive.org 等；单次最多 50 条。</div>
+    <textarea id="vimpText" style="width:100%;height:180px;margin-top:8px;padding:6px;border:1px solid var(--line2);border-radius:4px;background:var(--panel);font:11.5px var(--mono)" placeholder="https://www.youtube.com/watch?v=dQw4w9WgXcQ&#10;https://www.bilibili.com/video/BV1GJ411x7h7&#10;https://archive.org/details/example"></textarea>
+  </div>
+  <footer>
+    <button class="btn" id="vimpCancel">取消</button>
+    <button class="btn btn-primary" id="vimpGo">开始导入</button>
+  </footer>
 </div>
 
 <script>
@@ -1885,6 +1906,44 @@ $("videoImport").onclick=function(){
   u=(u||"").trim(); if(!u)return;
   videoImportUrl(u);
 };
+function videoExport(){
+  var fmt=($("videoExportFmt")&&$("videoExportFmt").value)||"csv";
+  var name={csv:"shidang-videos.csv",json:"shidang-videos.json",md:"shidang-video-report.md"}[fmt]||"shidang-videos.csv";
+  var mime={csv:"text/csv",json:"application/json",md:"text/markdown"}[fmt]||"text/plain";
+  fetch("/api/video/export?format="+fmt).then(function(r){
+    if(!r.ok) throw new Error("HTTP "+r.status);
+    return r.text();
+  }).then(function(t){
+    var blob=new Blob([t],{type:mime+";charset=utf-8"});
+    var a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;
+    document.body.appendChild(a);a.click();document.body.removeChild(a);
+    toast("已导出 "+name);
+  }).catch(function(e){ toast("导出失败："+e.message,true); });
+}
+function videoImportUrls(text){
+  var lines=String(text||"").split(/\r?\n/).map(function(s){return s.trim();}).filter(function(s){return s&&s.charAt(0)!=="#";});
+  if(!lines.length){ toast("没有可导入的链接",true); return; }
+  if(lines.length===1){ videoImportUrl(lines[0]); return; }
+  toast("正在批量导入 "+lines.length+" 条…");
+  api("/api/video/import_many",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:lines.join("\n")})})
+    .then(function(d){
+      var ok=0,fail=0;
+      ((d&&d.results)||[]).forEach(function(r){ if(r.ok)ok++; else fail++; });
+      toast("批量导入完成：成功 "+ok+(fail?("，失败 "+fail):""));
+      if(fail){ var first=(d.results||[]).filter(function(r){return !r.ok;})[0]; if(first&&first.message)log("导入失败："+first.url+" → "+first.message,"err"); }
+      $("q").value="";S.q="";MODEQ[S.mode]="";
+      videoLoad(1);
+    })
+    .catch(function(e){ toast("批量导入失败："+e.message,true); });
+}
+function openVimp(){ $("vimpScrim").classList.add("open"); $("vimpDlg").classList.add("open"); $("vimpText").focus(); }
+function closeVimp(){ $("vimpScrim").classList.remove("open"); $("vimpDlg").classList.remove("open"); }
+$("videoBatch").onclick=openVimp;
+$("vimpClose").onclick=closeVimp;
+$("vimpCancel").onclick=closeVimp;
+$("vimpScrim").onclick=closeVimp;
+$("vimpGo").onclick=function(){ var t=$("vimpText").value; closeVimp(); videoImportUrls(t); };
+$("videoExportGo").onclick=videoExport;
 $("videoRefresh").onclick=function(){ $("q").value=""; S.q=""; MODEQ[S.mode]=""; videoLoad(1); };
 document.addEventListener("click",function(e){
   var b=e.target.closest("[data-vdetail]"); if(b){ videoShowDetail(b.getAttribute("data-vdetail")); return; }

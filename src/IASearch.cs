@@ -2964,7 +2964,7 @@ namespace ShiDang
         {
             "/api/clear", "/api/shutdown", "/api/open-data", "/api/update/install",
             "/api/favorite", "/api/click", "/api/test-ai", "/api/models", "/api/watch/save",
-            "/api/video/import", "/api/video/check"
+            "/api/video/import", "/api/video/check", "/api/video/import_many"
         };
 
         bool AllowApi(HttpListenerContext ctx, string path)
@@ -2984,7 +2984,7 @@ namespace ShiDang
                     || path == "/api/config" || path == "/api/watch" || path == "/api/cases" || path == "/api/library"
                     || path == "/api/expand" || path == "/api/meta"
                     || path == "/api/video/providers" || path == "/api/video/list" || path == "/api/video/detail"
-                    || path == "/api/video/search")
+                    || path == "/api/video/search" || path == "/api/video/export")
                 {
                     var site = ctx.Request.Headers["Sec-Fetch-Site"];
                     if (!string.IsNullOrEmpty(site) &&
@@ -3065,6 +3065,8 @@ namespace ShiDang
                 case "/api/video/list": HandleVideoList(ctx); break;
                 case "/api/video/detail": HandleVideoDetail(ctx); break;
                 case "/api/video/import": await HandleVideoImport(ctx).ConfigureAwait(false); break;
+                case "/api/video/import_many": await HandleVideoImportMany(ctx).ConfigureAwait(false); break;
+                case "/api/video/export": HandleVideoExport(ctx); break;
                 case "/api/video/check": await HandleVideoCheck(ctx).ConfigureAwait(false); break;
                 case "/api/search": await HandleSearch(ctx).ConfigureAwait(false); break;
                 case "/api/item": await HandleItem(ctx).ConfigureAwait(false); break;
@@ -4728,6 +4730,11 @@ namespace ShiDang
         [STAThread]
         static void Main(string[] args)
         {
+            if (args != null && Array.IndexOf(args, "--selftest") >= 0)
+            {
+                Environment.Exit(Server.RunSelfTest(args));
+                return;
+            }
             try
             {
                 Run(args).GetAwaiter().GetResult();
