@@ -483,8 +483,28 @@ namespace ShiDang
         public static bool TryParse(string input, out string platform, out string platformVideoId, out string canonicalUrl)
         {
             platform = "web"; platformVideoId = ""; canonicalUrl = "";
-            var raw = (input ?? "").Trim();
-            if (raw.Length == 0) return false;
+            var orig = (input ?? "").Trim();
+            if (orig.Length == 0) return false;
+
+            // 优酷裸 ID（先于 URL 前缀补全，避免 "https://" 破坏锚定）：粘贴 "id_XMjQ4Mzc2NDI4" /
+            // "XMjQ4Mzc2NDI4" / "id_62094107"。实测规则（2027-01）：id_ 串是数字 ID 的伪装形式，
+            // Base64 解码值 ÷4 得本体（非 4 倍数样本存在取整差异），故只做解码验证不反推，原始串保真落库
+            var mb = Regex.Match(orig, @"^(?:id_)?(X[0-9A-Za-z]{10,34}=*)$", RegexOptions.IgnoreCase);
+            if (mb.Success && YoukuIdLooksValid(mb.Groups[1].Value))
+            {
+                platform = "youku"; platformVideoId = mb.Groups[1].Value;
+                canonicalUrl = "https://v.youku.com/v_show/id_" + platformVideoId + ".html";
+                return true;
+            }
+            mb = Regex.Match(orig, @"^id_(\d{5,15})$", RegexOptions.IgnoreCase);
+            if (mb.Success)
+            {
+                platform = "youku"; platformVideoId = mb.Groups[1].Value;
+                canonicalUrl = "https://v.youku.com/v_show/id_" + platformVideoId + ".html";
+                return true;
+            }
+
+            var raw = orig;
             if (raw.IndexOf("://", StringComparison.Ordinal) < 0) raw = "https://" + raw;
 
             // YouTube
@@ -523,7 +543,7 @@ namespace ShiDang
             // 腾讯视频
             m = Regex.Match(raw, @"v\.qq\.com/x/(?:page|cover)/([0-9A-Za-z]+)\.html", RegexOptions.IgnoreCase);
             if (m.Success) { platform = "tencentvideo"; platformVideoId = m.Groups[1].Value; canonicalUrl = "https://v.qq.com/x/page/" + platformVideoId + ".html"; return true; }
-            // 优酷
+            // 优酷（完整 URL）
             m = Regex.Match(raw, @"youku\.com/v_show/id_([0-9A-Za-z=]+)\.html", RegexOptions.IgnoreCase);
             if (m.Success) { platform = "youku"; platformVideoId = m.Groups[1].Value; canonicalUrl = "https://v.youku.com/v_show/id_" + platformVideoId + ".html"; return true; }
             // 爱奇艺
@@ -550,6 +570,28 @@ namespace ShiDang
             platform = "web";
             platformVideoId = ShortHash(canonicalUrl);
             return true;
+        }
+
+        // 优酷伪装 ID 软验证：首字符 X 是伪装标记，Base64 载荷从第 2 字符开始
+        // （XMjQ4Mzc2NDI4 -> 解码 MjQ4Mzc2NDI4 -> 248376428）。仅用于判定归属，解码值不落库
+        // （解码值÷4 才是数字 ID，非 4 倍数样本存在取整差异，不在此反推）
+        static bool YoukuIdLooksValid(string s)
+        {
+            try
+            {
+                if (s.Length < 2) return false;
+                if (s[0] != 'X' && s[0] != 'x') return false;
+                var b64 = s.Substring(1);
+                var pad = (4 - b64.Length % 4) % 4;
+                if (pad == 3) return false;             // Base64 长度模 4 余 3 非法
+                if (pad > 0 && b64.IndexOf('=') < 0) b64 = b64.PadRight(b64.Length + pad, '=');
+                var bytes = Convert.FromBase64String(b64);
+                if (bytes.Length == 0) return false;
+                foreach (var b in bytes)
+                    if (b < 48 || b > 57) return false; // 载荷应为纯数字串
+                return true;
+            }
+            catch { return false; }
         }
 
         public static string ShortHash(string s)
@@ -785,7 +827,9 @@ namespace ShiDang
                     }
                 default:
                     {
-                        // 通用：抓一次页面看 HTTP 状态
+                        // 通用：抓一次页面看 HTTP 状态。
+                        // 302 一律记 Unknown：实测优酷/土豆的 h5 播放器对"正常 vid"也会 302 到 y404（videoLimited）错误页，
+                        // 跳转目标不能当作删除/受限的可靠信号
                         var r = GetUrl(canonicalUrl, 10000);
                         res.Method = "page_http";
                         if (r.StartsWith("ERR|")) { res.Status = "Unknown"; res.ErrorCode = "network"; res.Message = r; return res; }
@@ -886,6 +930,29 @@ namespace ShiDang
                 });
             }
             catch (Exception ex) { Log.Warn("Wayback 证据登记失败：" + ex.Message); }
+        }
+
+        // 手动登记证据：人工考古发现（CDX 时间戳、协议条款摘录、接口探测结论等）进入证据链，
+        // 与自动抓取的证据同等对待（自动 CapturedAt + ContentHash），导出报告会带上
+        void HandleVideoEvidenceAdd(HttpListenerContext ctx)
+        {
+            var store = VideoDb();
+            if (!store.Ready) { SendJson(ctx, new { ok = false, message = "视频库不可用：" + (store.LastError ?? "") }, 500); return; }
+            var d = Json.Obj(Body(ctx)) ?? new Dictionary<string, object>();
+            var id = Json.S(d, "videoId").Trim();
+            var v = store.Load(id);
+            if (v == null) { SendJson(ctx, new { ok = false, message = "未找到该视频" }, 404); return; }
+            var type = Json.S(d, "evidenceType").Trim();
+            if (type.Length == 0) type = "manual_observation";
+            var notes = Json.S(d, "notes").Trim();
+            if (notes.Length == 0) { SendJson(ctx, new { ok = false, message = "证据说明不能为空" }, 400); return; }
+            var ev = new VideoEvidenceRec
+            {
+                VideoId = v.Id, EvidenceType = type, SourceUrl = Json.S(d, "sourceUrl").Trim(), SourcePlatform = "manual",
+                CapturedAt = Json.S(d, "capturedAt").Trim(), Notes = notes, Reliability = "manual_entry"
+            };
+            store.AddEvidence(ev);
+            SendJson(ctx, new { ok = true, evidence = EvidenceJson(ev) });
         }
 
         // 搜索公开可搜的 Provider（目前：Internet Archive 馆藏视频）
@@ -1268,6 +1335,10 @@ namespace ShiDang
                 check("parse archive.org", VideoLinks.TryParse("https://archive.org/details/scoundrel_or_tankman", out p, out v, out c) && p == "internetarchive" && v == "scoundrel_or_tankman");
                 check("parse unknown -> web", VideoLinks.TryParse("https://example.com/page", out p, out v, out c) && p == "web" && v.Length > 0);
                 check("parse junk rejected", !VideoLinks.TryParse("not-a-url", out p, out v, out c));
+                check("parse youku url", VideoLinks.TryParse("https://v.youku.com/v_show/id_XMjQ4Mzc2NDI4.html", out p, out v, out c) && p == "youku" && v == "XMjQ4Mzc2NDI4");
+                check("parse youku bare id", VideoLinks.TryParse("id_XMjQ4Mzc2NDI4", out p, out v, out c) && p == "youku" && v == "XMjQ4Mzc2NDI4" && c == "https://v.youku.com/v_show/id_XMjQ4Mzc2NDI4.html");
+                check("parse youku plain number", VideoLinks.TryParse("id_62094107", out p, out v, out c) && p == "youku" && v == "62094107");
+                check("parse youku not base64 num", !VideoLinks.TryParse("XZzz99999abcd", out p, out v, out c) || p != "youku");
                 check("csv plain", CsvCell("abc") == "abc");
                 check("csv comma", CsvCell("a,b") == "\"a,b\"");
                 check("csv quote", CsvCell("a\"b") == "\"a\"\"b\"");

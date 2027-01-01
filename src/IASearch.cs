@@ -2966,7 +2966,7 @@ namespace ShiDang
         {
             "/api/clear", "/api/shutdown", "/api/open-data", "/api/update/install",
             "/api/favorite", "/api/click", "/api/test-ai", "/api/models", "/api/watch/save",
-            "/api/video/import", "/api/video/check", "/api/video/import_many"
+            "/api/video/import", "/api/video/check", "/api/video/import_many", "/api/video/evidence/add"
         };
 
         bool AllowApi(HttpListenerContext ctx, string path)
@@ -3070,6 +3070,7 @@ namespace ShiDang
                 case "/api/video/import_many": await HandleVideoImportMany(ctx).ConfigureAwait(false); break;
                 case "/api/video/export": HandleVideoExport(ctx); break;
                 case "/api/video/check": await HandleVideoCheck(ctx).ConfigureAwait(false); break;
+                case "/api/video/evidence/add": HandleVideoEvidenceAdd(ctx); break;
                 case "/api/search": await HandleSearch(ctx).ConfigureAwait(false); break;
                 case "/api/item": await HandleItem(ctx).ConfigureAwait(false); break;
                 case "/api/related": await HandleRelated(ctx).ConfigureAwait(false); break;

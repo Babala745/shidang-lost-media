@@ -890,6 +890,28 @@ table.grid tbody tr.availrestricted td.c-main{border-left:2px solid var(--warn)}
   </footer>
 </div>
 
+<div class="scrim" id="evScrim"></div>
+<div class="dialog" id="evDlg" style="width:min(560px,94vw)">
+  <header><b>登记证据</b><button class="iconbtn" id="evClose" title="关闭">✕</button></header>
+  <div class="body">
+    <div class="hint">把人工核查发现的一手证据（CDX 时间戳、协议条款摘录、接口探测结论）登记进证据链；自动计算内容哈希，导出报告会带上。</div>
+    <select id="evType" style="width:100%;margin-top:8px;padding:6px;border:1px solid var(--line2);border-radius:4px;background:var(--panel);font:12px var(--ui)">
+      <option value="manual_observation">人工观察 manual_observation</option>
+      <option value="cdx_record">CDX 记录 cdx_record</option>
+      <option value="api_probe">接口探测 api_probe</option>
+      <option value="protocol_quote">协议条款 protocol_quote</option>
+      <option value="web_snapshot">Wayback 快照 web_snapshot</option>
+      <option value="other">其他 other</option>
+    </select>
+    <input id="evUrl" type="text" placeholder="来源 URL（可选，如快照/接口/条款页地址）" style="width:100%;margin-top:8px;padding:6px;border:1px solid var(--line2);border-radius:4px;background:var(--panel);font:11.5px var(--mono)">
+    <textarea id="evNotes" style="width:100%;height:130px;margin-top:8px;padding:6px;border:1px solid var(--line2);border-radius:4px;background:var(--panel);font:11.5px var(--mono)" placeholder="证据说明（必填）：时间戳、结论、引用原文等"></textarea>
+  </div>
+  <footer>
+    <button class="btn" id="evCancel">取消</button>
+    <button class="btn btn-primary" id="evGo">保存</button>
+  </footer>
+</div>
+
 <script>
 (function(){
 "use strict";
@@ -1865,6 +1887,7 @@ function videoShowDetail(id){
     if(!d||!d.ok)return;
     var v=d.video;
     D.item={id:v.id,title:v.title||v.id,url:v.canonicalUrl};
+    VDETAIL[v.id]={title:v.title||"",creatorName:v.creatorName||"",status:v.status||""};
     showDetail();
     $("dId").textContent=v.id;
     var h='<div class="dtitle">'+esc(v.title||v.platformVideoId||v.canonicalUrl)+'</div>';
@@ -1881,8 +1904,39 @@ function videoShowDetail(id){
       h+='<div class="dsec">证据 · '+ev.length+'</div><div style="font-size:11px;line-height:1.8">'
         +ev.slice(0,12).map(function(e){return '<div class="mono">'+esc(e.capturedAt)+' · '+esc(e.evidenceType)+' · '+esc(e.notes)+'</div>';}).join("")+'</div>';
     }
+    // 操作：视频不在可用态时提供 IA 镜像反查；任何状态都可人工登记证据
+    if(v.status&&v.status!=="Available")
+      h+='<div style="margin-top:8px"><button class="btn btn-quiet" data-vmirror="'+esc(v.id)+'" title="拿标题/作者去 Internet Archive 反查可能的镜像条目">用标题在 IA 搜镜像</button></div>';
+    h+='<div style="margin-top:6px"><button class="btn btn-quiet" data-vev="'+esc(v.id)+'">＋ 登记证据</button></div>';
     $("dBody").innerHTML=h;
   }).catch(function(e){toast("详情读取失败："+e.message,true);});
+}
+var VDETAIL={};
+var EVVID=null;
+function openEv(id){
+  EVVID=id;
+  $("evType").value="manual_observation";$("evUrl").value="";$("evNotes").value="";
+  $("evScrim").classList.add("open");$("evDlg").classList.add("open");$("evNotes").focus();
+}
+function closeEv(){ $("evScrim").classList.remove("open");$("evDlg").classList.remove("open"); }
+$("evClose").onclick=closeEv;$("evCancel").onclick=closeEv;$("evScrim").onclick=closeEv;
+$("evGo").onclick=function(){
+  var vid=EVVID||"";var notes=($("evNotes").value||"").trim();
+  if(!vid)return;
+  if(!notes){ toast("证据说明不能为空",true); return; }
+  api("/api/video/evidence/add",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({videoId:vid,evidenceType:$("evType").value,sourceUrl:($("evUrl").value||"").trim(),notes:notes})})
+    .then(function(d){
+      if(d&&d.ok){ toast("证据已登记"); closeEv(); videoShowDetail(vid); }
+      else toast((d&&d.message)||"登记失败",true);
+    })
+    .catch(function(e){ toast("登记失败："+e.message,true); });
+};
+function videoMirrorSearch(id){
+  var src=VDETAIL[id]||{};
+  var kw=(src.title||"").trim();
+  if(!kw){ toast("该视频没有标题，无法反查",true); return; }
+  S.q=kw;$("q").value=kw;MODEQ[S.mode]=kw;
+  videoSearch(kw,1);
 }
 function videoCheck(id){
   toast("正在检查状态…");
@@ -1976,6 +2030,8 @@ document.addEventListener("click",function(e){
   var c=e.target.closest("[data-vcheck]"); if(c){ videoCheck(c.getAttribute("data-vcheck")); return; }
   var a=e.target.closest("[data-vadd]"); if(a){ videoImportUrl(a.getAttribute("data-vadd")); return; }
   var l=e.target.closest("[data-vlib]"); if(l){ $("q").value=""; S.q=""; MODEQ[S.mode]=""; videoLoad(1); return; }
+  var ev=e.target.closest("[data-vev]"); if(ev){ openEv(ev.getAttribute("data-vev")); return; }
+  var mi=e.target.closest("[data-vmirror]"); if(mi){ videoMirrorSearch(mi.getAttribute("data-vmirror")); return; }
 });
 
 /* ---------------- wayback ---------------- */
@@ -3255,6 +3311,14 @@ var EN={
  "搜索失败":"Search failed",
  "没有可导入的链接":"No links to import",
  "已导出":"Exported",
+ "登记证据":"Add evidence",
+ "＋ 登记证据":"＋ Add evidence",
+ "用标题在 IA 搜镜像":"Search IA mirrors by title",
+ "保存":"Save",
+ "证据说明不能为空":"Evidence note is required",
+ "证据已登记":"Evidence added",
+ "登记失败":"Failed to add evidence",
+ "该视频没有标题，无法反查":"This video has no title; cannot search mirrors",
 };
 function T(s){return isEn()?(EN[s]||s):s;}
 var ENP=[
