@@ -674,6 +674,9 @@ namespace ShiDang
         public string Method = "";
         public bool Ok;
         public string Message = "";
+        // BiliPlus 缓存探测结果（第三方恢复源）：说明文本 + 接口地址，供调用方登记证据；空=未探测
+        public string BiliPlusNote = "";
+        public string BiliPlusUrl = "";
     }
 
     internal static class VideoMeta
@@ -682,6 +685,66 @@ namespace ShiDang
         {
             try { return DateTimeOffset.FromUnixTimeSeconds(unix).LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"); }
             catch { return ""; }
+        }
+
+        // BV → av：公开算法（Base58 + XOR，bilibili-API-collect 文档）。BV1xx411c7m9 → 7 已实测验证
+        public static long Bv2Av(string bvid)
+        {
+            const long Xor = 23442827791579L, Mask = 2251799813685247L;
+            const string Alphabet = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf";
+            if (string.IsNullOrEmpty(bvid) || bvid.Length != 12 || !bvid.StartsWith("BV", StringComparison.Ordinal)) return -1;
+            var a = bvid.ToCharArray();
+            var t3 = a[3]; a[3] = a[9]; a[9] = t3;
+            var t4 = a[4]; a[4] = a[7]; a[7] = t4;
+            long tmp = 0;
+            for (int i = 3; i < 12; i++)
+            {
+                var idx = Alphabet.IndexOf(a[i]);
+                if (idx < 0) return -1;
+                tmp = tmp * 58 + idx;
+            }
+            return (tmp & Mask) ^ Xor;
+        }
+
+        // BiliPlus（www.biliplus.com，第三方站）缓存探测：B 站官方 API 判失效后，从它的缓存恢复
+        // 标题/简介/作者/发布时间/封面/消失前统计。只回填元数据，绝不改可用性判定（判定只信官方 API）。
+        // 探测说明写入 res.BiliPlusNote（含"查过无缓存"的情况），由调用方登记证据
+        public static void ProbeBiliPlus(VideoMetaResult res, string vid)
+        {
+            string aid;
+            if (vid.StartsWith("av", StringComparison.OrdinalIgnoreCase)) aid = vid.Substring(2);
+            else
+            {
+                var n = Bv2Av(vid);
+                if (n < 0) { res.BiliPlusNote = "BiliPlus 未探测：BV 号转换失败"; return; }
+                aid = n.ToString(CultureInfo.InvariantCulture);
+            }
+            res.BiliPlusUrl = "https://www.biliplus.com/api/view?id=" + aid;
+            var r = GetUrl(res.BiliPlusUrl, 12000);
+            if (r.StartsWith("ERR|")) { res.BiliPlusNote = "BiliPlus 查询失败（网络）：" + r.Substring(4); return; }
+            var sep = r.IndexOf('|');
+            if (sep <= 0 || r.Substring(0, sep) != "200") { res.BiliPlusNote = "BiliPlus 查询失败：HTTP " + r.Substring(0, sep); return; }
+            var root = Json.Obj(r.Substring(sep + 1));
+            if (root == null) { res.BiliPlusNote = "BiliPlus 返回无法解析"; return; }
+            var bc = Json.I(root, "code");
+            if (bc != 0 || string.IsNullOrEmpty(Json.S(root, "title")))
+            {
+                // -404 "啥都木有" = 它的缓存也没收录这条（不代表没考古价值，代表没抓到过）
+                res.BiliPlusNote = "BiliPlus 无缓存记录（aid=" + aid + (bc != 0 ? "，code=" + bc : "") + "）";
+                return;
+            }
+            if (res.Title.Length == 0) res.Title = Json.S(root, "title");
+            if (res.Description.Length == 0) res.Description = Json.S(root, "description");
+            if (res.CreatorName.Length == 0) res.CreatorName = Json.S(root, "author");
+            if (res.CreatorId.Length == 0) { var mid = Json.L(root, "mid"); if (mid > 0) res.CreatorId = mid.ToString(CultureInfo.InvariantCulture); }
+            if (res.PublishedAt.Length == 0) res.PublishedAt = Iso(Json.L(root, "created"));
+            if (res.ThumbnailUrl.Length == 0) res.ThumbnailUrl = Json.S(root, "pic");
+            var lu = Json.S(root, "lastupdate");
+            var stat = "消失前统计：播放 " + Json.L(root, "play") + " · 投币 " + Json.L(root, "coins")
+                     + " · 收藏 " + Json.L(root, "favorites") + " · 评论 " + Json.L(root, "review");
+            res.Method = "bilibili_api+biliplus";
+            res.BiliPlusNote = "BiliPlus 缓存恢复元数据（aid=" + aid
+                + (lu.Length > 0 ? "，BiliPlus 最后抓取 " + lu : "") + "，" + stat + "）";
         }
 
         static readonly object HttpGate = new object();
@@ -710,7 +773,10 @@ namespace ShiDang
                     using (var req = new HttpRequestMessage(HttpMethod.Get, url))
                     {
                         var resp = c.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token).GetAwaiter().GetResult();
-                        var body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                        // 按字节读 + UTF-8 手动解码：ReadAsStringAsync 会校验响应头 charset，
+                        // 遇到非法/缺失 charset 的站点（实测 BiliPlus）直接抛异常；字节流不受影响
+                        var bytes = resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                        var body = Encoding.UTF8.GetString(bytes);
                         return ((int)resp.StatusCode).ToString(CultureInfo.InvariantCulture) + "|" + body;
                     }
                 }
@@ -872,6 +938,10 @@ namespace ShiDang
                         if (bc == -404) res.Status = "Deleted";
                         else if (bc == 62002) res.Status = "Private";
                         else res.Status = "Unknown";
+                        // 官方判失效/受限/异常时，查 BiliPlus 缓存做元数据恢复（不改状态判定）；
+                        // 探测说明（含"查过无缓存"）由调用方登记为证据
+                        try { ProbeBiliPlus(res, vid); }
+                        catch (Exception bpx) { res.BiliPlusNote = "BiliPlus 探测异常：" + bpx.Message; }
                         return res;
                     }
                 case "internetarchive":
@@ -1469,6 +1539,16 @@ namespace ShiDang
                 VideoId = rec.Id, EvidenceType = "page_url", SourceUrl = canonical, SourcePlatform = platform,
                 CapturedAt = "", Notes = "用户导入链接（" + meta.Method + "）", Reliability = meta.Method == "" ? "user_input" : "platform_api"
             });
+            if (meta.BiliPlusNote.Length > 0 && meta.BiliPlusUrl.Length > 0)
+            {
+                var beUrl = BiliPlusEvidenceUrl(meta.BiliPlusNote, meta.BiliPlusUrl);
+                if (!store.HasEvidence(rec.Id, "api_probe", beUrl))
+                    store.AddEvidence(new VideoEvidenceRec
+                    {
+                        VideoId = rec.Id, EvidenceType = "api_probe", SourceUrl = beUrl, SourcePlatform = "biliplus",
+                        CapturedAt = "", Notes = meta.BiliPlusNote, Reliability = "third_party_cache"
+                    });
+            }
             if (!string.IsNullOrEmpty(meta.ThumbnailUrl) && !store.HasAsset(rec.Id, "Thumbnail", meta.ThumbnailUrl))
             {
                 store.AddAsset(new VideoAssetRec
@@ -1551,6 +1631,30 @@ namespace ShiDang
         }
 
 
+        // BiliPlus 证据去重键：按类别区分（恢复成功 / 无缓存 / 探测失败）。
+        // 同类不刷屏；类别转换（如"无缓存"→"缓存出现"）会记新事件——这正是要留痕的
+        static string BiliPlusEvidenceUrl(string note, string baseUrl)
+        {
+            if (note.StartsWith("BiliPlus 缓存恢复", StringComparison.Ordinal)) return baseUrl + "#recovered";
+            if (note.StartsWith("BiliPlus 无缓存", StringComparison.Ordinal)) return baseUrl + "#nocache";
+            return baseUrl + "#probe_error";
+        }
+
+        // 把 BiliPlus 恢复的元数据回填进库（只填空字段，不覆盖用户已有信息）
+        void BackfillBiliPlusMeta(VideoStore store, string id, VideoMetaResult meta)
+        {
+            if (!meta.BiliPlusNote.StartsWith("BiliPlus 缓存恢复", StringComparison.Ordinal)) return;
+            var cur = store.Load(id);
+            if (cur == null) return;
+            if (string.IsNullOrEmpty(cur.Title)) cur.Title = meta.Title;
+            if (string.IsNullOrEmpty(cur.Description)) cur.Description = meta.Description;
+            if (string.IsNullOrEmpty(cur.CreatorName)) cur.CreatorName = meta.CreatorName;
+            if (string.IsNullOrEmpty(cur.CreatorId)) cur.CreatorId = meta.CreatorId;
+            if (string.IsNullOrEmpty(cur.PublishedAt)) cur.PublishedAt = meta.PublishedAt;
+            if (string.IsNullOrEmpty(cur.ThumbnailUrl)) cur.ThumbnailUrl = meta.ThumbnailUrl;
+            store.Upsert(cur);
+        }
+
         async Task HandleVideoCheck(HttpListenerContext ctx)
         {
             var store = VideoDb();
@@ -1566,6 +1670,17 @@ namespace ShiDang
                 CapturedAt = "", Notes = "status=" + meta.Status + (meta.ErrorCode != "" ? " code=" + meta.ErrorCode : ""), Reliability = meta.Method
             };
             store.AddEvidence(ev);
+            BackfillBiliPlusMeta(store, v.Id, meta);
+            if (meta.BiliPlusNote.Length > 0 && meta.BiliPlusUrl.Length > 0)
+            {
+                var beUrl = BiliPlusEvidenceUrl(meta.BiliPlusNote, meta.BiliPlusUrl);
+                if (!store.HasEvidence(v.Id, "api_probe", beUrl))
+                    store.AddEvidence(new VideoEvidenceRec
+                    {
+                        VideoId = v.Id, EvidenceType = "api_probe", SourceUrl = beUrl, SourcePlatform = "biliplus",
+                        CapturedAt = "", Notes = meta.BiliPlusNote, Reliability = "third_party_cache"
+                    });
+            }
             AddWaybackEvidence(store, v.Id, v.CanonicalUrl, v.Platform);
             var av = store.AddAvailability(v.Id, meta.Status, meta.Method, meta.ErrorCode, ev.Id);
             SendJson(ctx, new { ok = true, video = VideoJson(store.Load(v.Id)), availability = AvailabilityJson(av) });
@@ -1769,6 +1884,10 @@ namespace ShiDang
                 // yt-dlp 定位安全（缺失时返回 null，不抛异常）
                 var ytdlp = YtDlp.Resolve();
                 check("ytdlp resolve safe", ytdlp == null || File.Exists(ytdlp));
+                // BV→AV 转换（BiliPlus 探测的前置）：已知对实测验证
+                check("bv2av known pair", VideoMeta.Bv2Av("BV1xx411c7m9") == 7);
+                check("bv2av another pair", VideoMeta.Bv2Av("BV1GJ411x7h7") == 80433022);
+                check("bv2av invalid rejected", VideoMeta.Bv2Av("BV0000000000") == -1 && VideoMeta.Bv2Av("av123") == -1);
             }
             catch (Exception ex)
             {
