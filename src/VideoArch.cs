@@ -1449,6 +1449,8 @@ namespace ShiDang
             var list = Json.A(root, "list") ?? new object[0];
             foreach (var it in list)
             {
+                // 该接口忽略 pagesize 参数固定返回 20 条，按请求 size 截断，避免 all 模式下 CCTV 挤掉 IA 结果
+                if (res.Items.Count >= size) break;
                 var d = Json.D(it);
                 if (d == null) continue;
                 var urllink = Json.S(d, "urllink");
