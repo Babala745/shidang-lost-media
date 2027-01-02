@@ -45,6 +45,13 @@ namespace ShiDang
         public string Kind;
         public ProviderCapabilities Capabilities;
 
+        // Day 5 标准能力声明（不进默认 /api/video/providers JSON，供 ?detail=1 与文档核对）
+        public string AuthMode = "Unsupported";
+        public string Supports = "";
+        public string Quota = "未声明";
+        public string AccessRestrictions = "";
+        public string RuntimeStatus = "active";
+
         public Dictionary<string, object> ToJson()
         {
             return new Dictionary<string, object>
@@ -53,6 +60,18 @@ namespace ShiDang
                 { "name", Name },
                 { "capabilities", Capabilities.ToJson() }
             };
+        }
+
+        public Dictionary<string, object> ToDetailJson()
+        {
+            var d = ToJson();
+            d["kind"] = Kind;
+            d["authMode"] = AuthMode;
+            d["supports"] = Supports;
+            d["quota"] = Quota;
+            d["accessRestrictions"] = AccessRestrictions;
+            d["runtimeStatus"] = RuntimeStatus;
+            return d;
         }
     }
 
@@ -68,7 +87,10 @@ namespace ShiDang
                 {
                     PublicSearch = true, Oauth = false, BrowserImport = false, Metadata = true,
                     Captions = false, Thumbnail = true, HistoricalArchive = true, MediaAcquisition = true
-                }
+                },
+                AuthMode = "OfficialApi", Supports = "PublicWebIndex,HistoricalArchive,Metadata,MediaAcquisition",
+                Quota = "未声明（受 archive.org 公开接口速率限制）",
+                AccessRestrictions = "许可状态 Unknown 时禁止自动下载媒体", RuntimeStatus = "active"
             },
             new ProviderDescriptor
             {
@@ -77,7 +99,10 @@ namespace ShiDang
                 {
                     PublicSearch = true, Oauth = false, BrowserImport = true, Metadata = true,
                     Captions = false, Thumbnail = true, HistoricalArchive = false, MediaAcquisition = false
-                }
+                },
+                AuthMode = "PublicWebIndex", Supports = "PublicWebIndex,BrowserImport,Metadata",
+                Quota = "未声明（栏目页 + 单页抓取，检索限 30 页）",
+                AccessRestrictions = "仅节目库公开索引，不提供媒体下载", RuntimeStatus = "active"
             },
             new ProviderDescriptor
             {
@@ -86,7 +111,10 @@ namespace ShiDang
                 {
                     PublicSearch = false, Oauth = false, BrowserImport = true, Metadata = true,
                     Captions = false, Thumbnail = true, HistoricalArchive = true, MediaAcquisition = false
-                }
+                },
+                AuthMode = "UserImport", Supports = "UserImport,Metadata,AvailabilityProbe",
+                Quota = "无（仅用户主动提交的链接）",
+                AccessRestrictions = "不是全站搜索；仅解析用户给出的链接并查证可用性", RuntimeStatus = "active"
             }
         };
 
@@ -106,5 +134,18 @@ namespace ShiDang
             foreach (var p in Items) list.Add(p.ToJson());
             return list;
         }
+
+        public static List<Dictionary<string, object>> ToDetailJsonList()
+        {
+            var list = new List<Dictionary<string, object>>(Items.Count);
+            foreach (var p in Items) list.Add(p.ToDetailJson());
+            return list;
+        }
+
+        // 授权/接入方式枚举：不得把 UserImport 宣称为 PublicSearch
+        public static readonly string[] AuthModes =
+        {
+            "OfficialApi", "OAuth", "UserImport", "PublicWebIndex", "HistoricalArchive", "Unsupported"
+        };
     }
 }

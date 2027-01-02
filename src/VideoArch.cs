@@ -716,6 +716,11 @@ namespace ShiDang
         public int DurationSeconds;
         public string Language = "";
         public string Category = "";
+        public string OriginalUrl = "";
+        public string Tags = "";
+        public string FirstSeenAt = "";
+        public string LicenseStatus = "Unknown";
+        public string ModelVersion = "";
         public string CreatedAt = "";
         public string UpdatedAt = "";
         // 关联信息
@@ -812,10 +817,13 @@ namespace ShiDang
         {
             try
             {
+                _dataDir = dataDir;
                 var dir = Path.Combine(dataDir, "video");
                 Directory.CreateDirectory(dir);
-                _db = new SqliteDb(Path.Combine(dir, "shidang.db"));
+                var dbPath = Path.Combine(dir, "shidang.db");
+                _db = new SqliteDb(dbPath);
                 InitSchema();
+                Storage.Migrate(_db, dbPath);
                 Ready = true;
             }
             catch (Exception ex)
@@ -851,10 +859,12 @@ namespace ShiDang
                 SourcePlatform TEXT, CapturedAt TEXT NOT NULL, ObservedAt TEXT, ContentHash TEXT, Notes TEXT, Reliability TEXT)");
         }
 
+        const string VideoColumns = "Id,Platform,PlatformVideoId,CanonicalUrl,Title,Description,CreatorName,CreatorId,PublishedAt,DurationSeconds,Language,Category,OriginalUrl,Tags,FirstSeenAt,LicenseStatus,ModelVersion,CreatedAt,UpdatedAt";
+
         public VideoRec Load(string id)
         {
             if (!Ready || string.IsNullOrEmpty(id)) return null;
-            var rows = _db.Query("SELECT Id,Platform,PlatformVideoId,CanonicalUrl,Title,Description,CreatorName,CreatorId,PublishedAt,DurationSeconds,Language,Category,CreatedAt,UpdatedAt FROM Videos WHERE Id=?", id);
+            var rows = _db.Query("SELECT " + VideoColumns + " FROM Videos WHERE Id=?", id);
             if (rows.Count == 0) return null;
             return FromRow(rows[0]);
         }
@@ -865,7 +875,10 @@ namespace ShiDang
             {
                 Id = r[0], Platform = r[1], PlatformVideoId = r[2], CanonicalUrl = r[3],
                 Title = r[4], Description = r[5], CreatorName = r[6], CreatorId = r[7],
-                PublishedAt = r[8], Language = r[10], Category = r[11], CreatedAt = r[12], UpdatedAt = r[13]
+                PublishedAt = r[8], Language = r[10], Category = r[11],
+                OriginalUrl = r[12], Tags = r[13], FirstSeenAt = r[14],
+                LicenseStatus = string.IsNullOrEmpty(r[15]) ? "Unknown" : r[15],
+                ModelVersion = r[16], CreatedAt = r[17], UpdatedAt = r[18]
             };
             int ds;
             if (int.TryParse(r[9], out ds)) v.DurationSeconds = ds;
@@ -908,18 +921,29 @@ namespace ShiDang
                     if (!string.IsNullOrEmpty(v.CanonicalUrl)) existing.CanonicalUrl = v.CanonicalUrl;
                     if (!string.IsNullOrEmpty(v.Language)) existing.Language = v.Language;
                     if (!string.IsNullOrEmpty(v.Category)) existing.Category = v.Category;
-                    _db.Exec("UPDATE Videos SET CanonicalUrl=?,Title=?,Description=?,CreatorName=?,CreatorId=?,PublishedAt=?,DurationSeconds=?,Language=?,Category=?,UpdatedAt=? WHERE Id=?",
+                    if (!string.IsNullOrEmpty(v.OriginalUrl)) existing.OriginalUrl = v.OriginalUrl;
+                    if (!string.IsNullOrEmpty(v.Tags)) existing.Tags = v.Tags;
+                    if (!string.IsNullOrEmpty(v.FirstSeenAt)) existing.FirstSeenAt = v.FirstSeenAt;
+                    if (!string.IsNullOrEmpty(v.LicenseStatus)) existing.LicenseStatus = VideoModel.CanonicalizeLicense(v.LicenseStatus);
+                    _db.Exec("UPDATE Videos SET CanonicalUrl=?,Title=?,Description=?,CreatorName=?,CreatorId=?,PublishedAt=?,DurationSeconds=?,Language=?,Category=?,OriginalUrl=?,Tags=?,FirstSeenAt=?,LicenseStatus=?,UpdatedAt=? WHERE Id=?",
                         existing.CanonicalUrl, existing.Title, existing.Description, existing.CreatorName, existing.CreatorId,
                         existing.PublishedAt, existing.DurationSeconds.ToString(CultureInfo.InvariantCulture),
-                        existing.Language, existing.Category, now, existing.Id);
+                        existing.Language, existing.Category, existing.OriginalUrl ?? "", existing.Tags ?? "",
+                        existing.FirstSeenAt ?? "", existing.LicenseStatus, now, existing.Id);
+                    Storage.FtsSync(_db, existing.Id, existing.Title, existing.Description, existing.CreatorName, existing.Tags);
                     return Load(existing.Id);
                 }
                 if (string.IsNullOrEmpty(v.Id)) v.Id = Guid.NewGuid().ToString("N");
                 v.CreatedAt = now; v.UpdatedAt = now;
-                _db.Exec("INSERT INTO Videos(Id,Platform,PlatformVideoId,CanonicalUrl,Title,Description,CreatorName,CreatorId,PublishedAt,DurationSeconds,Language,Category,CreatedAt,UpdatedAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                if (string.IsNullOrEmpty(v.FirstSeenAt)) v.FirstSeenAt = now;
+                v.LicenseStatus = VideoModel.CanonicalizeLicense(v.LicenseStatus);
+                v.ModelVersion = VideoModel.ModelVersion;
+                _db.Exec("INSERT INTO Videos(Id,Platform,PlatformVideoId,CanonicalUrl,Title,Description,CreatorName,CreatorId,PublishedAt,DurationSeconds,Language,Category,OriginalUrl,Tags,FirstSeenAt,LicenseStatus,ModelVersion,CreatedAt,UpdatedAt) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     v.Id, v.Platform ?? "", v.PlatformVideoId ?? "", v.CanonicalUrl ?? "", v.Title ?? "", v.Description ?? "",
                     v.CreatorName ?? "", v.CreatorId ?? "", v.PublishedAt ?? "",
-                    v.DurationSeconds.ToString(CultureInfo.InvariantCulture), v.Language ?? "", v.Category ?? "", now, now);
+                    v.DurationSeconds.ToString(CultureInfo.InvariantCulture), v.Language ?? "", v.Category ?? "",
+                    v.OriginalUrl ?? v.CanonicalUrl ?? "", v.Tags ?? "", v.FirstSeenAt, v.LicenseStatus, v.ModelVersion, now, now);
+                Storage.FtsSync(_db, v.Id, v.Title, v.Description, v.CreatorName, v.Tags);
                 return Load(v.Id);
             }
         }
@@ -1054,6 +1078,100 @@ namespace ShiDang
             }
             return list;
         }
+
+        // Day 3/4: relations, license, config, favorites, integrity and backup APIs
+        public VideoRelationRec AddRelation(VideoRelationRec rel)
+        {
+            if (!Ready || rel == null || string.IsNullOrEmpty(rel.VideoId) || string.IsNullOrEmpty(rel.RelatedVideoId)) return null;
+            if (!VideoModel.IsRelation(rel.RelationType) || !VideoModel.IsConfidenceValid(rel.Confidence)) return null;
+            lock (_gate)
+            {
+                var now = Now();
+                if (string.IsNullOrEmpty(rel.Id)) rel.Id = Guid.NewGuid().ToString("N");
+                if (string.IsNullOrEmpty(rel.CreatedAt)) rel.CreatedAt = now;
+                rel.UpdatedAt = now;
+                _db.Exec(@"INSERT INTO VideoRelations(Id,VideoId,RelatedVideoId,RelationType,Confidence,Source,ConfirmedByUser,Notes,CreatedAt,UpdatedAt)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)", rel.Id, rel.VideoId, rel.RelatedVideoId, rel.RelationType,
+                    rel.Confidence.ToString(CultureInfo.InvariantCulture), rel.Source ?? "",
+                    rel.ConfirmedByUser ? "1" : "0", rel.Notes ?? "", rel.CreatedAt, rel.UpdatedAt);
+                return rel;
+            }
+        }
+
+        public List<VideoRelationRec> Relations(string videoId)
+        {
+            var list = new List<VideoRelationRec>();
+            if (!Ready) return list;
+            var rows = _db.Query("SELECT Id,VideoId,RelatedVideoId,RelationType,Confidence,Source,ConfirmedByUser,Notes,CreatedAt,UpdatedAt FROM VideoRelations WHERE VideoId=? OR RelatedVideoId=? ORDER BY rowid DESC LIMIT 200", videoId, videoId);
+            foreach (var r in rows)
+            {
+                double conf; double.TryParse(r[4], out conf);
+                list.Add(new VideoRelationRec
+                {
+                    Id = r[0], VideoId = r[1], RelatedVideoId = r[2], RelationType = r[3],
+                    Confidence = conf, Source = r[5], ConfirmedByUser = r[6] == "1",
+                    Notes = r[7], CreatedAt = r[8], UpdatedAt = r[9]
+                });
+            }
+            return list;
+        }
+
+        public string SetLicense(string videoId, string rawLicense)
+        {
+            if (!Ready || string.IsNullOrEmpty(videoId)) return "Unknown";
+            var lic = VideoModel.CanonicalizeLicense(rawLicense);
+            lock (_gate)
+            {
+                _db.Exec("UPDATE Videos SET LicenseStatus=?,UpdatedAt=? WHERE Id=?", lic, Now(), videoId);
+                _db.Exec("INSERT OR REPLACE INTO UserConfig(Key,Value,UpdatedAt) VALUES(?,?,?)", "license:" + videoId, lic, Now());
+            }
+            return lic;
+        }
+
+        public bool SetFavorite(string videoId, bool on)
+        {
+            if (!Ready || string.IsNullOrEmpty(videoId)) return false;
+            lock (_gate)
+            {
+                if (on) _db.Exec("INSERT OR IGNORE INTO Favorites(VideoId,CreatedAt) VALUES(?,?)", videoId, Now());
+                else _db.Exec("DELETE FROM Favorites WHERE VideoId=?", videoId);
+            }
+            return true;
+        }
+
+        public bool IsFavorite(string videoId)
+        {
+            if (!Ready || string.IsNullOrEmpty(videoId)) return false;
+            var rows = _db.Query("SELECT COUNT(*) FROM Favorites WHERE VideoId=?", videoId);
+            int n;
+            return rows.Count > 0 && int.TryParse(rows[0][0], out n) && n > 0;
+        }
+
+        public void SetConfig(string key, string value)
+        {
+            if (!Ready || string.IsNullOrEmpty(key)) return;
+            lock (_gate) _db.Exec("INSERT OR REPLACE INTO UserConfig(Key,Value,UpdatedAt) VALUES(?,?,?)", key, value ?? "", Now());
+        }
+
+        public string GetConfig(string key)
+        {
+            if (!Ready || string.IsNullOrEmpty(key)) return "";
+            var rows = _db.Query("SELECT Value FROM UserConfig WHERE Key=?", key);
+            return rows.Count > 0 ? rows[0][0] : "";
+        }
+
+        public void FtsSyncRecord(string id, string title, string description, string creator, string tags)
+        {
+            if (Ready) Storage.FtsSync(_db, id, title, description, creator, tags);
+        }
+        public List<string> FtsQuery(string q) { return Ready ? Storage.FtsSearch(_db, q) : new List<string>(); }
+        public string Integrity() { return Ready ? Storage.IntegrityCheck(_db) : "not_ready"; }
+        public int SchemaVersion() { return Ready ? Storage.SchemaUserVersion(_db) : 0; }
+        public List<string[]> DuplicateAssets() { return Ready ? Storage.DuplicateAssets(_db) : new List<string[]>(); }
+        public string BackupNow(string tag) { return Ready ? Storage.BackupDb(Path.Combine(Path.Combine(_dataDir, "video"), "shidang.db"), tag) : ""; }
+        public bool Restore(string backupPath) { return Ready && Storage.RestoreBackup(Path.Combine(Path.Combine(_dataDir, "video"), "shidang.db"), backupPath); }
+
+        readonly string _dataDir;
     }
 
     // ---------------- 链接解析 + 元数据 / 状态检查 ----------------
@@ -1683,6 +1801,8 @@ namespace ShiDang
                 canonicalUrl = v.CanonicalUrl, title = v.Title, description = v.Description,
                 creatorName = v.CreatorName, creatorId = v.CreatorId, publishedAt = v.PublishedAt,
                 durationSeconds = v.DurationSeconds, language = v.Language, category = v.Category,
+                originalUrl = v.OriginalUrl, tags = v.Tags, firstSeenAt = v.FirstSeenAt,
+                licenseStatus = v.LicenseStatus, modelVersion = v.ModelVersion,
                 createdAt = v.CreatedAt, updatedAt = v.UpdatedAt,
                 status = v.Status, lastCheckedAt = v.LastCheckedAt, lastErrorCode = v.LastErrorCode,
                 evidenceCount = v.EvidenceCount, assetCount = v.AssetCount, thumbnailUrl = v.ThumbnailUrl
@@ -1691,7 +1811,19 @@ namespace ShiDang
 
         void HandleVideoProviders(HttpListenerContext ctx)
         {
-            // Day2: 唯一事实来源为 ProviderRegistry；JSON 形状不变（id / name / capabilities×8）
+            // Day2: 唯一事实来源为 ProviderRegistry；默认 JSON 形状不变（id / name / capabilities×8）
+            // Day5: ?detail=1 追加能力声明（授权方式 / 配额 / 限制 / 运行状态），向后兼容
+            var detail = QS(ctx, "detail").Equals("1", StringComparison.Ordinal);
+            if (detail)
+            {
+                SendJson(ctx, new
+                {
+                    ok = true,
+                    providers = ProviderRegistry.ToDetailJsonList().ToArray(),
+                    authModes = ProviderRegistry.AuthModes
+                });
+                return;
+            }
             SendJson(ctx, new
             {
                 ok = true,
@@ -1853,6 +1985,12 @@ namespace ShiDang
             if (!store.Ready) { SendJson(ctx, new { ok = false, message = "视频库不可用" }, 500); return; }
             var v = store.Load(id);
             if (v == null) { SendJson(ctx, new { ok = false, message = "未找到该视频" }, 404); return; }
+            // Day 3 许可闸门：许可不明确或受限时，绝不自动下载媒体文件
+            if (!VideoModel.MayAutoDownload(v.LicenseStatus))
+            {
+                SendJson(ctx, new { ok = false, message = "许可状态为 " + v.LicenseStatus + "，不明确或受限：不得自动下载媒体文件；请先在导入/复查时明确许可" }, 403);
+                return;
+            }
             var exe = YtDlp.Resolve();
             if (exe == null) { SendJson(ctx, new { ok = false, message = "未找到 yt-dlp.exe（安装目录缺失且未设置 SHIDANG_YTDLP）" }, 400); return; }
             lock (_mediaGate)
@@ -2468,6 +2606,14 @@ namespace ShiDang
             if (url.Length == 0) { SendJson(ctx, new { ok = false, message = "缺少链接" }, 400); return; }
             var o = await Task.Run(() => ImportOneUrl(store, url)).ConfigureAwait(false);
             if (!o.Ok) { SendJson(ctx, new { ok = false, message = o.Message }, 400); return; }
+            var lic = Json.S(d, "licenseStatus");
+            if (!string.IsNullOrEmpty(lic)) store.SetLicense(o.Id, lic);
+            var tags = Json.S(d, "tags");
+            if (!string.IsNullOrEmpty(tags))
+            {
+                var before = store.Load(o.Id);
+                if (before != null) { before.Tags = tags; store.Upsert(before); }
+            }
             var fresh = store.Load(o.Id);
             SendJson(ctx, new { ok = true, video = VideoJson(fresh), availability = store.AvailabilityHistory(o.Id).Select(AvailabilityJson).FirstOrDefault() });
         }
@@ -2552,6 +2698,8 @@ namespace ShiDang
             var id = Json.S(d, "id").Trim();
             var v = store.Load(id);
             if (v == null) { SendJson(ctx, new { ok = false, message = "未找到该视频" }, 404); return; }
+            var lic = Json.S(d, "licenseStatus");
+            if (!string.IsNullOrEmpty(lic)) store.SetLicense(v.Id, lic);
             var meta = await Task.Run(() => VideoMeta.Fetch(v.Platform, v.PlatformVideoId, v.CanonicalUrl)).ConfigureAwait(false);
             var ev = new VideoEvidenceRec
             {
@@ -2761,6 +2909,37 @@ namespace ShiDang
                     var av = store.AddAvailability(rec.Id, "Available", "oembed", "", "");
                     check("availability add", av != null && av.Status == "Available");
                     check("availability history", store.AvailabilityHistory(rec.Id).Count == 1);
+
+                    // Day 3/4: unified model, migration, transactions, backup, FTS, integrity, dedup
+                    check("model 9 statuses", VideoModel.AvailabilityStatuses.Length == 9 && VideoModel.IsAvailability("RegionBlocked") && !VideoModel.IsAvailability("Gone"));
+                    check("model transient never deleted", VideoModel.NormalizeAvailability("Deleted", "429") == "Unknown"
+                        && VideoModel.NormalizeAvailability("Deleted", "404") == "Deleted" && VideoModel.IsTransientError("302"));
+                    check("model license gate", !VideoModel.MayAutoDownload("Unknown") && !VideoModel.MayAutoDownload("Restricted")
+                        && !VideoModel.MayAutoDownload("NotAllowed") && VideoModel.MayAutoDownload("UserProvided")
+                        && VideoModel.CanonicalizeLicense("cc0") == "PublicDomain");
+                    check("model relations", VideoModel.RelationTypes.Length == 8 && VideoModel.IsRelation("ClipOf")
+                        && !VideoModel.IsConfidenceValid(1.2));
+                    check("schema v2 migrated", store.SchemaVersion() == 2 && store.Integrity() == "ok");
+                    check("license roundtrip", store.SetLicense(rec.Id, "cc0") == "PublicDomain"
+                        && store.Load(rec.Id).LicenseStatus == "PublicDomain" && store.SetLicense(rec.Id, "Unknown") == "Unknown");
+                    check("favorite roundtrip", store.SetFavorite(rec.Id, true) && store.IsFavorite(rec.Id)
+                        && store.SetFavorite(rec.Id, false) && !store.IsFavorite(rec.Id));
+                    store.SetConfig("k1", "v1");
+                    check("config roundtrip", store.GetConfig("k1") == "v1");
+                    var rel = store.AddRelation(new VideoRelationRec { VideoId = rec.Id, RelatedVideoId = pct.Id, RelationType = "RelatedContent", Confidence = 0.8, Source = "selftest" });
+                    check("relation roundtrip", rel != null && store.Relations(rec.Id).Count == 1
+                        && store.AddRelation(new VideoRelationRec { VideoId = rec.Id, RelatedVideoId = pct.Id, RelationType = "Bad", Confidence = 0.5 }) == null);
+                    var bk = store.BackupNow("selftest");
+                    check("backup created", !string.IsNullOrEmpty(bk) && File.Exists(bk));
+                    store.AddAsset(new VideoAssetRec { VideoId = rec.Id, AssetType = "Thumbnail", OriginalUrl = "https://example.com/d1.jpg", SHA256 = "deadbeef" });
+                    store.AddAsset(new VideoAssetRec { VideoId = pct.Id, AssetType = "Thumbnail", OriginalUrl = "https://example.com/d2.jpg", SHA256 = "deadbeef" });
+                    check("duplicate asset detected", store.DuplicateAssets().Count == 1);
+                    if (Storage.FtsReady)
+                    {
+                        store.FtsSyncRecord("fts-probe", "中文内容测试标题", "", "", "");
+                        var fts = store.FtsQuery("中文内容");
+                        check("fts chinese search", fts.Count == 1 && fts[0] == "fts-probe");
+                    }
                 }
                 // 内置知名案例数据完整性（不触网）：id 唯一、标题/摘要非空、链接均为 http(s) 绝对地址
                 var cases = NotableCase.All();
@@ -2803,6 +2982,22 @@ namespace ShiDang
                     && ProviderRegistry.Find("internetarchive").Capabilities.MediaAcquisition
                     && !ProviderRegistry.Find("cctv").Capabilities.MediaAcquisition
                     && ProviderRegistry.Find("linkimport").Kind == "link");
+                // Day5  Provider 标准能力声明 + 统一结果 + 模拟 Provider
+                var pd = ProviderRegistry.ToDetailJsonList();
+                check("provider detail declarations", pd.Count == 3
+                    && pd[0]["authMode"].ToString() == "OfficialApi"
+                    && pd[1]["authMode"].ToString() == "PublicWebIndex"
+                    && pd[2]["authMode"].ToString() == "UserImport"
+                    && pd[2]["supports"].ToString().IndexOf("PublicWebIndex") < 0
+                    && pd[0].ContainsKey("quota") && pd[0].ContainsKey("runtimeStatus"));
+                var mock = new MockVideoProvider();
+                var ms = mock.Search("测试", 1, 2, CancellationToken.None);
+                check("mock provider tagged", ms.Ok && ms.IsTestData && ms.Total == 3 && ms.Items.Count == 3
+                    && ms.Page == 1 && ms.PageSize == 2 && ms.Items[0].Title.StartsWith(MockVideoProvider.Tag));
+                var ma = mock.Acquire("TEST-VIDEO-000", "https://example.invalid/test/TEST-VIDEO-000", CancellationToken.None);
+                check("mock provider license gate", !ma.Ok && ma.ErrorCode == "license_required" && ma.IsTestData);
+                var cts = new CancellationTokenSource(); cts.Cancel();
+                check("mock provider cancel", mock.Search("x", 1, 10, cts.Token).Cancelled);
                 check("lostmedia slug guard", LostMediaWiki.ValidSlug("guang-gao-de-xiao-qu") && LostMediaWiki.ValidSlug("deleted:rahomevision") && !LostMediaWiki.ValidSlug("../etc/passwd") && !LostMediaWiki.ValidSlug("a:b:c"));
                 string lmSt, lmEra, lmBr;
                 LostMediaWiki.ParseTitleMeta("“广告の小曲”（来源不明的出现在视频广告中的背景音乐；2013-2022年）", out lmSt, out lmEra, out lmBr);

@@ -86,17 +86,18 @@ POST /api/video/import  { url }
 
 ---
 
-## 4. 可用性复查（批量）
+## 4. 可用性复查（单条）
 
 ```
-POST /api/video/check  { ids:[…] 或空=全部 }
-  → 逐条读 VideoRec → GetUrlNoRedirect 探测 → 追加 VideoAvailability
-  → 对比上次状态：变化 → 追加 Evidence（kind=status_change）
-  → 更新 Videos.status / lastCheckedAt / availabilityCount
-  → 返回逐条结果
+POST /api/video/check  { id: "<单条视频ID>" }
+  → store.Load(id) 读 VideoRec（无此 id → 404）
+  → VideoMeta.Fetch → GetUrlNoRedirect 探测（AllowAutoRedirect=false，3xx 记 Unknown）
+  → 追加 Evidence（evidenceType="status_check"）+ 必要时 biliplus / Wayback 证据
+  → 追加 VideoAvailability（status / checkMethod / errorCode / evidenceId）
+  → 返回 { ok, video, availability }
 ```
 
-现状：**同步执行**，条数多时 HTTP 长时间不返回；批量状态检查靠前端分批。目标见 §10。
+现状：**单条、`await Task.Run` 执行**，没有 `ids` 批量参数，也没有 `status_change` 证据类型（状态变化通过相邻两条 `VideoAvailability` 对比得出）。批量复查靠前端逐条调用；目标异步任务队列见 §10。
 
 ---
 

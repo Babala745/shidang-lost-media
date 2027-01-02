@@ -121,9 +121,9 @@ Start-Sleep -Milliseconds 400
 Write-Host 'Compiling ShiDang.exe ...'
 $appExe = Join-Path $dist 'ShiDang.exe'
 # Day2: collect sources by directory so module splits (src\Core etc.) need no build change.
-# Exclude setup entry Setup.cs, *.bak-* backups and the linux/ tree; sort for reproducible order.
+# Exclude setup entry Setup.cs, *.bak-* backups, scratch dirs and the linux/ tree; sort for reproducible order.
 $appSourceFiles = @(Get-ChildItem -Path $src -Recurse -Filter '*.cs' |
-  Where-Object { $_.Name -ne 'Setup.cs' -and $_.Name -notlike '*.bak*' -and $_.FullName -notmatch '\\linux\\' } |
+  Where-Object { $_.Name -ne 'Setup.cs' -and $_.Name -notlike '*.bak*' -and $_.FullName -notmatch '\\(linux|tmp|obj|bin)\\' } |
   Sort-Object FullName)
 if ($appSourceFiles.Count -lt 2) { throw "app sources not found: $src" }
 $appSources = @($appSourceFiles | ForEach-Object { '"{0}"' -f $_.FullName })

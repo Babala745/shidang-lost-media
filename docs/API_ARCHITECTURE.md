@@ -27,17 +27,19 @@
           │否
           ▼
     /api/* ? ──是──► AllowApi(ctx, path)
-          │              ├─ GET/HEAD：在 WriteOnlyPaths 内 → 405 method_not_allowed
-          │              │              否则必须命中「GET 白名单」（30 条）→ 且 Sec-Fetch-Site 不得为 cross-site（否则 403）
-          │              ├─ 非 GET：Origin 必须同源（localhost / 127.0.0.1 / [::1]）→ 否则 403
-          │              └─ 所有方法：必须带请求头 X-ShiDang: 1 → 否则 403 missing_client_header
+          │              ├─ GET/HEAD：在 WriteOnlyPaths(15) 内 → 405 method_not_allowed
+          │              │              否则：若命中「GET 白名单」(30)，且请求带了 Sec-Fetch-Site / Origin
+          │              │                    → 校验非 cross-site、Origin 同源同端口（否则 403）
+          │              │              注意：GET 不要求 X-ShiDang；未命中白名单的 GET 也不被 AllowApi 拒绝
+          │              └─ 非 GET：必须 POST（否则 405）；Origin 若存在须同源同端口（否则 403 bad_origin）；
+          │                         必须带请求头 X-ShiDang: 1（否则 403 missing_client_header）
           ▼
     switch(path) 47 条 → handler
           │
           └─ default → 404 not_found
 ```
 
-规则：
+规则（以 `src/IASearch.cs:2954-3022` 实现为准）：
 - 写路径白名单 `WriteOnlyPaths`（15 条）：`/api/clear`、`/api/shutdown`、`/api/open-data`、`/api/update/install`、`/api/favorite`、`/api/click`、`/api/test-ai`、`/api/models`、`/api/watch/save`、`/api/video/import`、`/api/video/check`、`/api/video/import_many`、`/api/video/evidence/add`、`/api/video/import_notable`、`/api/video/media/download`。
 - **新增任何会改本地状态或触发外部动作的路由，必须同时改三处**：路由 `switch`、`WriteOnlyPaths`（若不允许 GET）、GET 白名单（若允许 GET）。漏一处就是 405 或 403。
 - 已知特例：`/api/models` 在 `WriteOnlyPaths` 内（它触发模型列表拉取），GET 调用会被 405 拒绝。
