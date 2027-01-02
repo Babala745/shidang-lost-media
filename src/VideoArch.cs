@@ -112,9 +112,11 @@ namespace ShiDang
         const string SearchApi = "https://wikit.unitreaty.org/wikidot/search";
         const string DefaultTags = "-admin -component -template -工房";
         static readonly object Gate = new object();
-        static readonly Dictionary<string, string> Titles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        static readonly List<Dictionary<string, object>> Entries = new List<Dictionary<string, object>>();
+        // 快照式发布（AUD-003）：被替换后旧字典/列表不再修改，读方拿引用即可安全遍历
+        static volatile Dictionary<string, string> Titles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        static volatile List<Dictionary<string, object>> Entries = new List<Dictionary<string, object>>();
         static DateTime IndexAt = DateTime.MinValue;
+        static bool _indexing;   // 仅 Gate 内读写：已有线程在抓索引
         static string CacheDir;
         static readonly Dictionary<string, CachedBody> MemCache = new Dictionary<string, CachedBody>(StringComparer.OrdinalIgnoreCase);
         static readonly Dictionary<string, SearchHit> QueryCache = new Dictionary<string, SearchHit>(StringComparer.OrdinalIgnoreCase);
@@ -312,9 +314,17 @@ namespace ShiDang
 
         static void EnsureIndex(bool force)
         {
+            // AUD-003：网络抓取一律在锁外进行，锁内只做「是否需要抓 / 换快照」两件毫秒级的事。
+            // 抓取期间 Titles/Entries 仍指向上一份不可变快照，读方不会被阻塞；
+            // 发布快照 = 整体替换引用，已发布的字典/列表此后不再修改。
             lock (Gate)
             {
                 if (!force && (DateTime.Now - IndexAt).TotalHours < 1 && Entries.Count > 0) return;
+                if (_indexing) return;   // 已有线程在抓：本次沿用旧快照直接返回，不排队等网络
+                _indexing = true;
+            }
+            try
+            {
                 var tmpTitles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 var tmpEntries = new List<Dictionary<string, object>>();
                 var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -341,7 +351,8 @@ namespace ShiDang
                 // 2) 全站条目清单：sitemap.xml
                 var sm = VideoMeta.HttpGet(Base + "sitemap.xml", 30000);
                 var sp = sm.Split(new[] { '|' }, 2);
-                if (sp[0] == "200" && sp.Length > 1)
+                bool fetched = sp[0] == "200" && sp.Length > 1;
+                if (fetched)
                 {
                     foreach (Match m in LocRx.Matches(sp[1]))
                     {
@@ -360,11 +371,20 @@ namespace ShiDang
                         });
                     }
                 }
-                Titles.Clear();
-                foreach (var kv in tmpTitles) Titles[kv.Key] = kv.Value;
-                Entries.Clear();
-                Entries.AddRange(tmpEntries);
-                IndexAt = DateTime.Now;
+                lock (Gate)
+                {
+                    // 只有 sitemap 成功才发布新快照；失败（网络/非 200）保留旧快照，不把好索引清空
+                    if (fetched)
+                    {
+                        Titles = tmpTitles;
+                        Entries = tmpEntries;
+                        IndexAt = DateTime.Now;
+                    }
+                }
+            }
+            finally
+            {
+                lock (Gate) { _indexing = false; }
             }
         }
 
@@ -437,16 +457,17 @@ namespace ShiDang
             }
 
             // 降级：sitemap 标题索引
+            // 降级：sitemap 标题索引（entries 是本次请求看到的不可变快照，后续只读不改）
             EnsureIndex(false);
             var entries = Entries;
             if (!string.IsNullOrWhiteSpace(q))
             {
                 var needle = q.Trim();
-                entries = Entries.Where(e =>
+                entries = entries.Where(e =>
                     e["title"].ToString().IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0
                     || e["slug"].ToString().IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
             }
-            else entries = Entries.OrderByDescending(e => e["updated"].ToString()).ToList();
+            else entries = entries.OrderByDescending(e => e["updated"].ToString()).ToList();
             total = entries.Count;
             // 降级结果不进查询缓存，避免一次网络抖动把 sitemap 结果粘住 10 分钟
             return entries.Skip((page - 1) * pageSize).Take(pageSize).ToList();
@@ -1190,6 +1211,30 @@ namespace ShiDang
                 return sb.ToString();
             }
         }
+
+        // 交给外部进程（yt-dlp）的媒体地址净化（AUD-001）：
+        // 只接受 http/https，拒绝带 userinfo 的地址，并统一取 Uri.AbsoluteUri（百分号编码后的绝对形式）；
+        // 结果必须全部是可打印 ASCII 且不含双引号/反斜杠。这样 URL 只能作为一个完整参数传入，
+        // 无法借空白、引号或换行切割/伪造额外选项（如 --exec）。
+        public static bool TrySanitizeMediaUrl(string url, out string safe)
+        {
+            safe = "";
+            if (string.IsNullOrEmpty(url)) return false;
+            var s = url.Trim();
+            if (s.Length == 0) return false;
+            Uri u;
+            if (!Uri.TryCreate(s, UriKind.Absolute, out u)) return false;
+            if (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps) return false;
+            if (!string.IsNullOrEmpty(u.UserInfo)) return false;
+            if (string.IsNullOrEmpty(u.Host) || u.Host.IndexOf('.') < 0) return false;
+            string abs;
+            try { abs = u.AbsoluteUri; } catch { return false; }
+            if (abs.Length > 2048) return false;
+            foreach (var ch in abs)
+                if (ch < 0x21 || ch > 0x7e || ch == '"' || ch == '\\') return false;
+            safe = abs;
+            return true;
+        }
     }
 
     internal sealed class VideoMetaResult
@@ -1297,12 +1342,31 @@ namespace ShiDang
 
         static string GetUrl(string url, int timeoutMs) => HttpGet(url, timeoutMs);
 
+        // 状态探测专用：不跟随重定向的 HttpClient（AUD-002）。
+        // 用途：默认分支 / CCTV 分支需要如实看到 301/302/303/307 本身，才能按「跳转目标不能当作
+        // 删除/受限的可靠信号」把 3xx 一律记 Unknown。跟随重定向会拿到终点状态码（如 y404 的 404），
+        // 把正常视频误判 Deleted 并污染证据链。JSON API / oEmbed / 短链展开仍用跟随重定向的 SharedHttp。
+        static System.Net.Http.HttpClient _probeHttp;
+        static System.Net.Http.HttpClient SharedProbeHttp()
+        {
+            if (_probeHttp != null) return _probeHttp;
+            lock (HttpGate)
+            {
+                if (_probeHttp == null)
+                    _probeHttp = HttpFactory.Create(TimeSpan.FromSeconds(30), "ShiDang/1.0 (Windows; video arch)", false);
+                return _probeHttp;
+            }
+        }
+
+        static string GetUrlNoRedirect(string url, int timeoutMs) => HttpGetCore(SharedProbeHttp(), url, timeoutMs);
+
         // 供模块外（如 CCTV 检索）使用的统一 HTTP GET（"code|body"）
-        public static string HttpGet(string url, int timeoutMs)
+        public static string HttpGet(string url, int timeoutMs) => HttpGetCore(SharedHttp(), url, timeoutMs);
+
+        static string HttpGetCore(System.Net.Http.HttpClient c, string url, int timeoutMs)
         {
             using (var cts = new CancellationTokenSource(timeoutMs))
             {
-                var c = SharedHttp();
                 try
                 {
                     using (var req = new HttpRequestMessage(HttpMethod.Get, url))
@@ -1542,7 +1606,7 @@ namespace ShiDang
                     {
                         // 央视网详情页状态即可靠信号：实测正常 VIDE 页 200、伪造号 404，区分清晰；
                         // 页面删除 = 官方下架，判 Deleted 有据（302/403 等仍保守记 Unknown）
-                        var r = GetUrl(canonicalUrl, 12000);
+                        var r = GetUrlNoRedirect(canonicalUrl, 12000);
                         res.Method = "cctv_page";
                         if (r.StartsWith("ERR|")) { res.Status = "Unknown"; res.ErrorCode = "network"; res.Message = r; return res; }
                         var sep = r.IndexOf('|');
@@ -1575,7 +1639,9 @@ namespace ShiDang
                         // 通用：抓一次页面看 HTTP 状态。
                         // 302 一律记 Unknown：实测优酷/土豆的 h5 播放器对"正常 vid"也会 302 到 y404（videoLimited）错误页，
                         // 跳转目标不能当作删除/受限的可靠信号
-                        var r = GetUrl(canonicalUrl, 10000);
+                        // 不跟随重定向（GetUrlNoRedirect）：只有看到 3xx 本身才能一律记 Unknown；
+                        // 跟随到终点（如优酷 302 → y404）会把正常视频误判 Deleted
+                        var r = GetUrlNoRedirect(canonicalUrl, 10000);
                         res.Method = "page_http";
                         if (r.StartsWith("ERR|")) { res.Status = "Unknown"; res.ErrorCode = "network"; res.Message = r; return res; }
                         var sep = r.IndexOf('|');
@@ -1829,6 +1895,10 @@ namespace ShiDang
             lock (_mediaGate) { job = _mediaJob; }
             try
             {
+                // AUD-001：传给 yt-dlp 的地址先净化，非法即拒绝——绝不让用户/第三方文本拼进命令行
+                string dlUrl;
+                if (!VideoLinks.TrySanitizeMediaUrl(v.CanonicalUrl, out dlUrl))
+                    throw new Exception("视频链接不合法（仅允许 http/https 且不含空白/引号的地址），已拒绝调用 yt-dlp");
                 Directory.CreateDirectory(mediaDir);
                 var tpl = Path.Combine(mediaDir, v.Id + ".%(ext)s");
                 // DASH 站点（B站等）无 ffmpeg 无法合流：有 ffmpeg 取音视频全量合 mp4；
@@ -1842,7 +1912,7 @@ namespace ShiDang
                 var psi = new System.Diagnostics.ProcessStartInfo
                 {
                     FileName = exe,
-                    Arguments = "--no-playlist " + fmtArgs + " --socket-timeout 30 -o \"" + tpl + "\" " + v.CanonicalUrl,
+                    Arguments = "--no-playlist " + fmtArgs + " --socket-timeout 30 -o \"" + tpl + "\" \"" + dlUrl + "\"",
                     UseShellExecute = false, CreateNoWindow = true,
                     RedirectStandardOutput = true, RedirectStandardError = true
                 };
@@ -2660,6 +2730,13 @@ namespace ShiDang
                 check("parse archive.org", VideoLinks.TryParse("https://archive.org/details/scoundrel_or_tankman", out p, out v, out c) && p == "internetarchive" && v == "scoundrel_or_tankman");
                 check("parse unknown -> web", VideoLinks.TryParse("https://example.com/page", out p, out v, out c) && p == "web" && v.Length > 0);
                 check("parse junk rejected", !VideoLinks.TryParse("not-a-url", out p, out v, out c));
+                // AUD-001 修复回归：交给 yt-dlp 的地址必须是纯 ASCII 单参数
+                string mu;
+                check("media url sanitize keeps https", VideoLinks.TrySanitizeMediaUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ", out mu) && mu == "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+                check("media url neutralizes injection", VideoLinks.TrySanitizeMediaUrl("https://example.com/v \" --exec calc", out mu) && mu.IndexOf(' ') < 0 && mu.IndexOf('"') < 0 && mu.IndexOf('\\') < 0 && mu.StartsWith("https://example.com/v", StringComparison.Ordinal));
+                check("media url rejects non-http schemes", !VideoLinks.TrySanitizeMediaUrl("file:///C:/Windows/win.ini", out mu) && !VideoLinks.TrySanitizeMediaUrl("ftp://example.com/a", out mu) && !VideoLinks.TrySanitizeMediaUrl("javascript:alert(1)", out mu));
+                check("media url rejects userinfo", !VideoLinks.TrySanitizeMediaUrl("https://user:pass@example.com/x", out mu));
+                check("media url rejects junk", !VideoLinks.TrySanitizeMediaUrl("not a url", out mu) && !VideoLinks.TrySanitizeMediaUrl("", out mu));
                 check("parse youku url", VideoLinks.TryParse("https://v.youku.com/v_show/id_XMjQ4Mzc2NDI4.html", out p, out v, out c) && p == "youku" && v == "XMjQ4Mzc2NDI4");
                 check("parse youku bare id", VideoLinks.TryParse("id_XMjQ4Mzc2NDI4", out p, out v, out c) && p == "youku" && v == "XMjQ4Mzc2NDI4" && c == "https://v.youku.com/v_show/id_XMjQ4Mzc2NDI4.html");
                 check("parse youku plain number", VideoLinks.TryParse("id_62094107", out p, out v, out c) && p == "youku" && v == "62094107");

@@ -204,12 +204,15 @@ namespace ShiDang
             return "";
         }
 
-        public static HttpClient Create(TimeSpan timeout, string userAgent = null)
+        public static HttpClient Create(TimeSpan timeout, string userAgent = null, bool allowAutoRedirect = true)
         {
             EnsureTls12();
             var handler = new HttpClientHandler
             {
-                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+                // 默认行为保持跟随重定向；视频可用性探测必须传 false 才能如实拿到 301/302 本身
+                //（优酷/土豆正常视频也会 302 到 y404 错误页，跟随到终点 404 会被误判 Deleted）
+                AllowAutoRedirect = allowAutoRedirect
             };
             var proxy = ProxyEnv();
             if (proxy.Length > 0)
