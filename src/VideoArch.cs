@@ -1691,30 +1691,11 @@ namespace ShiDang
 
         void HandleVideoProviders(HttpListenerContext ctx)
         {
+            // Day2: 唯一事实来源为 ProviderRegistry；JSON 形状不变（id / name / capabilities×8）
             SendJson(ctx, new
             {
                 ok = true,
-                providers = new object[]
-                {
-                    new
-                    {
-                        id = "internetarchive", name = "Internet Archive",
-                        capabilities = new { publicSearch = true, oauth = false, browserImport = false, metadata = true,
-                            captions = false, thumbnail = true, historicalArchive = true, mediaAcquisition = true }
-                    },
-                    new
-                    {
-                        id = "cctv", name = "央视网节目库（CCTV.com）",
-                        capabilities = new { publicSearch = true, oauth = false, browserImport = true, metadata = true,
-                            captions = false, thumbnail = true, historicalArchive = false, mediaAcquisition = false }
-                    },
-                    new
-                    {
-                        id = "linkimport", name = "链接导入",
-                        capabilities = new { publicSearch = false, oauth = false, browserImport = true, metadata = true,
-                            captions = false, thumbnail = true, historicalArchive = true, mediaAcquisition = false }
-                    }
-                }
+                providers = ProviderRegistry.ToJsonList().ToArray()
             });
         }
 
@@ -2810,6 +2791,18 @@ namespace ShiDang
                 int colFound;
                 var cols = CctvCatalog.Parse("{\"response\":{\"numFound\":350,\"docs\":[{\"column_name\":\"新闻联播\",\"channel_name\":\"CCTV-1 综合\",\"lastVIDE\":{\"videoUrl\":\"https://tv.cctv.com/2026/12/31/VIDE1.shtml\"}}]}}", out colFound);
                 check("cctv catalog parse", colFound == 350 && cols.Count == 1 && cols[0]["name"].ToString() == "新闻联播" && cols[0]["lastVideoUrl"].ToString().EndsWith("VIDE1.shtml"));
+                // Day2 架构基线：Provider 注册表（/api/video/providers 的唯一事实来源）
+                check("provider registry lookup", ProviderRegistry.All.Count == 3
+                    && ProviderRegistry.Find("internetarchive") != null && ProviderRegistry.Find("cctv") != null
+                    && ProviderRegistry.Find("linkimport") != null && ProviderRegistry.Find("nope") == null);
+                var pj = ProviderRegistry.ToJsonList();
+                check("provider json shape", pj.Count == 3 && pj[0].Count == 3
+                    && pj[0]["id"].ToString() == "internetarchive" && pj[1]["id"].ToString() == "cctv" && pj[2]["id"].ToString() == "linkimport"
+                    && ((Dictionary<string, object>)pj[0]["capabilities"]).Count == 8);
+                check("provider capabilities preserved", ProviderRegistry.Find("internetarchive").Capabilities.PublicSearch
+                    && ProviderRegistry.Find("internetarchive").Capabilities.MediaAcquisition
+                    && !ProviderRegistry.Find("cctv").Capabilities.MediaAcquisition
+                    && ProviderRegistry.Find("linkimport").Kind == "link");
                 check("lostmedia slug guard", LostMediaWiki.ValidSlug("guang-gao-de-xiao-qu") && LostMediaWiki.ValidSlug("deleted:rahomevision") && !LostMediaWiki.ValidSlug("../etc/passwd") && !LostMediaWiki.ValidSlug("a:b:c"));
                 string lmSt, lmEra, lmBr;
                 LostMediaWiki.ParseTitleMeta("“广告の小曲”（来源不明的出现在视频广告中的背景音乐；2013-2022年）", out lmSt, out lmEra, out lmBr);

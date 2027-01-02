@@ -120,7 +120,15 @@ Start-Sleep -Milliseconds 400
 # ---------- app ----------
 Write-Host 'Compiling ShiDang.exe ...'
 $appExe = Join-Path $dist 'ShiDang.exe'
-& dotnet $csc -nologo -target:winexe -langversion:7.3 -optimize+ -out:"$appExe" @refs -win32icon:"$ico" -resource:"$src\ui.html",ShiDang.ui.html "$src\IASearch.cs" "$src\VideoArch.cs"
+# Day2: collect sources by directory so module splits (src\Core etc.) need no build change.
+# Exclude setup entry Setup.cs, *.bak-* backups and the linux/ tree; sort for reproducible order.
+$appSourceFiles = @(Get-ChildItem -Path $src -Recurse -Filter '*.cs' |
+  Where-Object { $_.Name -ne 'Setup.cs' -and $_.Name -notlike '*.bak*' -and $_.FullName -notmatch '\\linux\\' } |
+  Sort-Object FullName)
+if ($appSourceFiles.Count -lt 2) { throw "app sources not found: $src" }
+$appSources = @($appSourceFiles | ForEach-Object { '"{0}"' -f $_.FullName })
+Write-Host ("  sources ({0}): {1}" -f $appSourceFiles.Count, (($appSourceFiles | ForEach-Object { $_.Name }) -join ', '))
+& dotnet $csc -nologo -target:winexe -langversion:7.3 -optimize+ -out:"$appExe" @refs -win32icon:"$ico" -resource:"$src\ui.html",ShiDang.ui.html @appSources
 if ($LASTEXITCODE -ne 0) { throw 'app build failed' }
 
 # ---------- setup ----------
